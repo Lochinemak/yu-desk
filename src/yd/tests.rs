@@ -25,14 +25,14 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-struct Harness {
-    yd: Yd,
-    base: String,
-    http: reqwest::Client,
+pub(super) struct Harness {
+    pub(super) yd: Yd,
+    pub(super) base: String,
+    pub(super) http: reqwest::Client,
     _dir: tempfile::TempDir,
 }
 
-const ADMIN_PASSWORD: &str = "admin-password-1";
+pub(super) const ADMIN_PASSWORD: &str = "admin-password-1";
 
 fn spawn_app(app: Router) -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -48,7 +48,7 @@ fn spawn_app(app: Router) -> String {
     format!("http://{addr}")
 }
 
-async fn harness(oidc: Option<OidcConfig>) -> Harness {
+pub(super) async fn harness(oidc: Option<OidcConfig>) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("db.sqlite3").to_str().unwrap().to_owned();
     let pm = PeerMap::with_db(&db).await.unwrap();
@@ -86,7 +86,7 @@ async fn harness(oidc: Option<OidcConfig>) -> Harness {
 }
 
 impl Harness {
-    fn url(&self, path: &str) -> String {
+    pub(super) fn url(&self, path: &str) -> String {
         format!("{}{path}", self.base)
     }
 
@@ -104,7 +104,7 @@ impl Harness {
         (status, resp.json().await.unwrap())
     }
 
-    async fn login(&self, name: &str, password: &str) -> String {
+    pub(super) async fn login(&self, name: &str, password: &str) -> String {
         let (status, body) = self
             .login_from(
                 "198.51.100.1",
@@ -115,7 +115,7 @@ impl Harness {
         body["access_token"].as_str().unwrap().to_owned()
     }
 
-    async fn send(
+    pub(super) async fn send(
         &self,
         method: reqwest::Method,
         path: &str,
@@ -133,7 +133,7 @@ impl Harness {
         (resp.status().as_u16(), resp.text().await.unwrap())
     }
 
-    async fn json(
+    pub(super) async fn json(
         &self,
         method: reqwest::Method,
         path: &str,
@@ -145,7 +145,7 @@ impl Harness {
         (status, value)
     }
 
-    async fn register_peer(&self, id: &str, uuid: &[u8]) {
+    pub(super) async fn register_peer(&self, id: &str, uuid: &[u8]) {
         let mut pm = self.yd.pm.clone();
         let peer = pm.get_or(id).await;
         let res = pm
@@ -162,7 +162,7 @@ impl Harness {
     }
 }
 
-fn b64(bytes: &[u8]) -> String {
+pub(super) fn b64(bytes: &[u8]) -> String {
     base64::encode(bytes)
 }
 
@@ -647,8 +647,9 @@ async fn changing_a_device_id() {
 #[tokio::test(flavor = "multi_thread")]
 async fn unknown_api_paths_are_404_json() {
     let h = harness(None).await;
-    // The client decides whether to use the older address book API from this 404.
-    let (status, body) = h.json(Method::POST, "/api/ab/personal", "", None).await;
+    // The client takes a 404 for "this server has no such feature" and carries on without
+    // it, so an API path nobody serves must not fall through to the console.
+    let (status, body) = h.json(Method::POST, "/api/audit/conn", "", None).await;
     assert_eq!(status, 404);
     assert!(body["error"].is_string());
     // No console files installed in this test.

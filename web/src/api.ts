@@ -27,6 +27,40 @@ export interface Device {
   last_online: string
 }
 
+/** An address book as the server lists it; `rule` is 1 read, 2 read and write, 3 full control. */
+export interface AbProfile {
+  guid: string
+  name: string
+  owner: string
+  note: string
+  rule: number
+  info: Record<string, unknown>
+}
+
+export interface AbPeer {
+  id: string
+  alias: string
+  password: string
+  username: string
+  hostname: string
+  platform: string
+  tags: string[]
+  note: string
+}
+
+export interface AbTag {
+  name: string
+  /** ARGB, as the desktop client stores colours. */
+  color: number
+}
+
+export interface AbRule {
+  guid: string
+  /** `null` when the rule is for everybody. */
+  user: string | null
+  rule: number
+}
+
 export interface Page<T> {
   total: number
   data: T[]

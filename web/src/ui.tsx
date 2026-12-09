@@ -64,3 +64,26 @@ export function Field(props: { label: string; hint?: string; children: ReactNode
     </label>
   )
 }
+
+/** A dialog whose contents act on their own; it only needs a way out. */
+export function PanelDialog(props: { title: string; onClose: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null)
+
+  useEffect(() => {
+    const dialog = ref.current
+    dialog?.showModal()
+    return () => dialog?.close()
+  }, [])
+
+  return (
+    <dialog ref={ref} className="panel" onCancel={props.onClose} onClose={props.onClose}>
+      <h2>{props.title}</h2>
+      {props.children}
+      <div className="dialog-actions">
+        <button type="button" onClick={props.onClose}>
+          {t('close')}
+        </button>
+      </div>
+    </dialog>
+  )
+}

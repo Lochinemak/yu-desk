@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { AddressBooks } from './AddressBooks'
 import {
   api,
   finishSingleSignOn,
@@ -13,7 +14,7 @@ import { Login } from './Login'
 import { Field, FormDialog } from './ui'
 import { Users } from './Users'
 
-type Tab = 'devices' | 'users'
+type Tab = 'devices' | 'books' | 'users'
 
 export default function App() {
   useLang()
@@ -71,6 +72,13 @@ export default function App() {
           >
             {t('devices')}
           </button>
+          <button
+            type="button"
+            className={tab === 'books' ? 'tab active' : 'tab'}
+            onClick={() => setTab('books')}
+          >
+            {t('addressBooks')}
+          </button>
           {me.is_admin && (
             <button
               type="button"
@@ -103,7 +111,13 @@ export default function App() {
             {notice}
           </p>
         )}
-        {tab === 'users' && me.is_admin ? <Users me={me} /> : <Devices me={me} />}
+        {tab === 'users' && me.is_admin ? (
+          <Users me={me} />
+        ) : tab === 'books' ? (
+          <AddressBooks me={me} />
+        ) : (
+          <Devices me={me} />
+        )}
       </main>
       {changingPassword && (
         <ChangePassword

@@ -79,3 +79,9 @@ pub(crate) async fn heartbeat(
         Ok(Json(json!({ "sysinfo": true })))
     }
 }
+
+/// Whether the user may see a device owned by `owner` in listings: administrators see every
+/// device, everybody else their own.
+pub(crate) fn visible_to(user: &super::db::User, owner: Option<i64>) -> bool {
+    user.is_admin || owner == Some(user.id)
+}

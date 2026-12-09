@@ -54,6 +54,45 @@ const zh = {
   passwordAndSso: '密码',
   ssoOnly: '单点登录',
   you: '（你）',
+  addressBooks: '地址簿',
+  myAddressBook: '我的地址簿',
+  sharedBookOption: '{name}（{owner} 的共享）',
+  newSharedBook: '新建共享地址簿',
+  editBook: '编辑地址簿',
+  deleteBookConfirm: '删除共享地址簿「{name}」？其中的条目会一并删除，无法恢复。',
+  name: '名称',
+  bookOwner: '所有者',
+  alias: '别名',
+  tags: '标签',
+  addDevice: '添加设备',
+  editEntry: '编辑 {id}',
+  remove: '移除',
+  removeEntryConfirm: '从地址簿中移除 {id}？',
+  noEntries: '这个地址簿还是空的。可以在这里添加，也可以在客户端里把设备加入地址簿。',
+  readOnlyBook: '你对这个地址簿只有只读权限。',
+  manageTags: '管理标签',
+  newTag: '新标签',
+  newTags: '新标签',
+  newTagsHint: '多个标签用逗号分隔',
+  add: '添加',
+  rename: '重命名',
+  renameTagPrompt: '「{name}」的新名称',
+  deleteTagConfirm: '删除标签「{name}」？设备上的这个标签也会去掉。',
+  noTags: '还没有标签。',
+  sharing: '共享',
+  sharingOf: '共享「{name}」',
+  sharingHint: '针对某个用户的规则优先于“所有人”的规则。所有者和管理员始终拥有完全控制权。',
+  noRules: '还没有共享给任何人。',
+  everyone: '所有人',
+  shareWithUser: '用户名（留空表示所有人）',
+  permission: '权限',
+  permRead: '只读',
+  permWrite: '读写',
+  permFull: '完全控制',
+  sharedPassword: '共享密码',
+  sharedPasswordHint: '能打开这个地址簿的人都可以用它连接该设备',
+  passwordSet: '已设置',
+  close: '关闭',
   language: 'English',
 }
 
@@ -113,6 +152,46 @@ const en: Record<Key, string> = {
   passwordAndSso: 'Password',
   ssoOnly: 'Single sign-on',
   you: ' (you)',
+  addressBooks: 'Address books',
+  myAddressBook: 'My address book',
+  sharedBookOption: '{name} (shared by {owner})',
+  newSharedBook: 'New shared address book',
+  editBook: 'Edit address book',
+  deleteBookConfirm: 'Delete the shared address book "{name}"? Its entries are deleted with it.',
+  name: 'Name',
+  bookOwner: 'Owner',
+  alias: 'Alias',
+  tags: 'Tags',
+  addDevice: 'Add device',
+  editEntry: 'Edit {id}',
+  remove: 'Remove',
+  removeEntryConfirm: 'Remove {id} from the address book?',
+  noEntries: 'This address book is empty. Add devices here, or from the client.',
+  readOnlyBook: 'You may only read this address book.',
+  manageTags: 'Manage tags',
+  newTag: 'New tag',
+  newTags: 'New tags',
+  newTagsHint: 'Separate several with commas',
+  add: 'Add',
+  rename: 'Rename',
+  renameTagPrompt: 'New name for "{name}"',
+  deleteTagConfirm: 'Delete the tag "{name}"? It is removed from the devices that have it.',
+  noTags: 'No tags yet.',
+  sharing: 'Sharing',
+  sharingOf: 'Sharing "{name}"',
+  sharingHint:
+    'A rule naming a user takes precedence over the one for everyone. The owner and administrators always have full control.',
+  noRules: 'Not shared with anybody yet.',
+  everyone: 'Everyone',
+  shareWithUser: 'User name (empty for everyone)',
+  permission: 'Permission',
+  permRead: 'Read only',
+  permWrite: 'Read and write',
+  permFull: 'Full control',
+  sharedPassword: 'Shared password',
+  sharedPasswordHint: 'Everybody who can open this address book can connect with it',
+  passwordSet: 'Set',
+  close: 'Close',
   language: '中文',
 }
 
@@ -141,6 +220,24 @@ const serverMessagesZh: Record<string, string> = {
   'No account for you here yet. Ask the administrator to create one.':
     '这里还没有你的账户，请联系管理员创建',
   'Server error': '服务器错误',
+  'Address book not found': '地址簿不存在',
+  'You may only read this address book': '你对这个地址簿只有只读权限',
+  'You need full control of this address book': '需要对这个地址簿有完全控制权',
+  'Invalid ID': 'ID 无效',
+  exceed_max_devices: '地址簿里的设备数量已达上限',
+  'The tag needs a name': '请填写标签名',
+  'The tag does not exist, or the new name is in use': '标签不存在，或新名称已被使用',
+  'Tag not found': '标签不存在',
+  'This address book has too many tags': '这个地址簿的标签太多了',
+  'The address book needs a name of at most 64 characters': '请填写地址簿名称，最多 64 个字符',
+  'This name is reserved': '这个名称是保留名称，请换一个',
+  'This address book name is taken': '地址簿名称已被占用',
+  'You own too many shared address books': '你拥有的共享地址簿太多了',
+  'Only the owner can pass an address book on': '只有所有者可以转让地址簿',
+  'Only the owner can delete an address book': '只有所有者可以删除地址簿',
+  'The owner already has full control': '所有者本来就有完全控制权',
+  'There is already a rule for this user': '已经有针对该用户的规则了',
+  'Rule not found': '规则不存在',
 }
 
 type Lang = 'zh' | 'en'
@@ -163,9 +260,21 @@ export function t(key: Key, vars?: Record<string, string>): string {
   return text
 }
 
+/** Server messages that name something, with `$1` standing for the name. */
+const serverPatternsZh: [RegExp, string][] = [
+  [/^(.+) is already in the address book$/, '$1 已经在地址簿里了'],
+  [/^(.+) is not in the address book$/, '$1 不在地址簿里'],
+]
+
 export function errorText(err: unknown): string {
   const message = err instanceof Error ? err.message : String(err)
-  return lang === 'zh' ? (serverMessagesZh[message] ?? message) : message
+  if (lang !== 'zh') return message
+  const known = serverMessagesZh[message]
+  if (known) return known
+  for (const [pattern, text] of serverPatternsZh) {
+    if (pattern.test(message)) return message.replace(pattern, text)
+  }
+  return message
 }
 
 /** Re-renders the calling component when the language changes. */

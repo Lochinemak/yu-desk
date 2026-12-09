@@ -4,6 +4,8 @@
 //! (the HTTP API on the port two below the rendezvous port, the web console, changing a
 //! device id) lives here, next to the rendezvous code so that both share the peer table.
 
+mod ab;
+mod ab_store;
 mod account;
 mod admin;
 pub(crate) mod auth;
@@ -17,6 +19,8 @@ mod limiter;
 mod oidc;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_ab;
 mod web;
 
 use crate::peer::PeerMap;

@@ -1,4 +1,4 @@
-use super::{account, admin, auth, config::SESSION_TTL_SECS, db::User, device, oidc, web, Yd};
+use super::{ab, account, admin, auth, config::SESSION_TTL_SECS, db::User, device, oidc, web, Yd};
 use axum::{
     async_trait,
     body::{Body, HttpBody},
@@ -14,8 +14,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use std::net::{IpAddr, SocketAddr};
 
-/// Largest request body accepted. The biggest legitimate one is a system information upload.
-const MAX_BODY: usize = 256 << 10;
+/// Largest request body accepted. The biggest legitimate one is a whole address book saved
+/// at once by a client that predates the per-entry routes.
+const MAX_BODY: usize = 1 << 20;
 
 pub(crate) fn router(yd: Yd) -> Router {
     Router::new()
@@ -41,6 +42,32 @@ pub(crate) fn router(yd: Yd) -> Router {
         .route("/api/devices", get(admin::list_devices))
         .route("/api/devices/:guid", delete(admin::delete_device))
         .route("/api/devices/:guid/assign", post(admin::assign_device))
+        .route("/api/peers", get(admin::list_peers))
+        .route(
+            "/api/device-group/accessible",
+            get(admin::accessible_device_groups),
+        )
+        .route("/api/ab", get(ab::legacy_get).post(ab::legacy_post))
+        .route("/api/ab/settings", get(ab::settings).post(ab::settings))
+        .route("/api/ab/personal", get(ab::personal).post(ab::personal))
+        .route(
+            "/api/ab/shared/profiles",
+            get(ab::shared_profiles).post(ab::shared_profiles),
+        )
+        .route("/api/ab/peers", get(ab::peers).post(ab::peers))
+        .route("/api/ab/tags/:guid", get(ab::tags).post(ab::tags))
+        .route("/api/ab/peer/add/:guid", post(ab::peer_add))
+        .route("/api/ab/peer/update/:guid", put(ab::peer_update))
+        .route("/api/ab/peer/:guid", delete(ab::peer_delete))
+        .route("/api/ab/tag/add/:guid", post(ab::tag_add))
+        .route("/api/ab/tag/rename/:guid", put(ab::tag_rename))
+        .route("/api/ab/tag/update/:guid", put(ab::tag_update))
+        .route("/api/ab/tag/:guid", delete(ab::tag_delete))
+        .route("/api/ab/shared/add", post(ab::shared_add))
+        .route("/api/ab/shared/update/profile", put(ab::shared_update))
+        .route("/api/ab/shared", delete(ab::shared_delete))
+        .route("/api/ab/rules", get(ab::rules).delete(ab::rules_delete))
+        .route("/api/ab/rule", post(ab::rule_add).patch(ab::rule_update))
         .fallback(web::serve.into_service())
         .layer(Extension(yd))
 }

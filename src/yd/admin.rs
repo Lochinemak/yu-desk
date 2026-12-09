@@ -29,7 +29,7 @@ fn valid_user_name(name: &str) -> bool {
             .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '@'))
 }
 
-fn clip(value: &str, max: usize) -> String {
+pub(crate) fn clip(value: &str, max: usize) -> String {
     value.trim().chars().take(max).collect()
 }
 
@@ -69,6 +69,7 @@ pub(crate) async fn list_users(
         .list_users(
             params.get("name").map(|x| x.as_str()),
             params.get("email").map(|x| x.as_str()),
+            params.get("status").and_then(|x| x.parse().ok()),
             only,
             limit,
             offset,
@@ -224,7 +225,7 @@ pub(crate) async fn delete_user(
         return Err(ApiError::msg("You cannot delete your own account"));
     }
     keep_an_admin(&yd, &user).await?;
-    yd.db.delete_user(user.id).await?;
+    yd.db.delete_user(user.id, authed.user.id).await?;
     log::info!("{} deleted user {}", authed.user.name, user.name);
     Ok(ok_empty())
 }
@@ -296,6 +297,45 @@ pub(crate) async fn list_devices(
         data.push(device_payload(&yd, d).await);
     }
     Ok(Json(json!({ "total": total, "data": data })))
+}
+
+/// Devices for the group tab of the desktop client, which reads only a few fields of each.
+pub(crate) async fn list_peers(
+    Extension(yd): Extension<Yd>,
+    authed: Authed,
+    Query(paging): Query<Paging>,
+) -> ApiResult<Json<Value>> {
+    let filter = DeviceFilter {
+        owner: (!authed.user.is_admin).then_some(authed.user.id),
+        ..Default::default()
+    };
+    let (limit, offset) = paging.limit_offset();
+    let (total, devices) = yd.db.list_devices(&filter, limit, offset).await?;
+    let text = |x: &Option<String>| x.clone().unwrap_or_default();
+    let data: Vec<Value> = devices
+        .iter()
+        .map(|d| {
+            json!({
+                "id": d.id,
+                "info": {
+                    "username": text(&d.username),
+                    "os": text(&d.os),
+                    "device_name": text(&d.hostname),
+                },
+                "status": if d.status == Some(STATUS_DISABLED) { 0 } else { 1 },
+                "user": text(&d.user_guid),
+                "user_name": text(&d.user_name),
+                "device_group_name": "",
+                "note": text(&d.note),
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "total": total, "data": data })))
+}
+
+/// Device groups do not exist yet; the desktop client asks for them on its group tab.
+pub(crate) async fn accessible_device_groups(_authed: Authed) -> Json<Value> {
+    Json(json!({ "total": 0, "data": [] }))
 }
 
 async fn target_device(yd: &Yd, guid: &str) -> ApiResult<Device> {

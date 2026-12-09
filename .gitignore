@@ -12,3 +12,9 @@ test.*
 .idea
 deploy/.env
 deploy/data
+# The id*, db* and test.* patterns above are meant for the files hbbs writes into its
+# working directory, but they match source files of the same spelling in any directory.
+!/src/**/*.rs
+!/tests/**/*.rs
+!/web/src/**
+/src/version.rs
