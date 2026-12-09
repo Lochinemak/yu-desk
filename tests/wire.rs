@@ -1,6 +1,6 @@
-//! Starts the real hbbs binary and talks to it the way a client does: register over UDP,
-//! change the id over TCP, report in over HTTP, encrypt the TCP connection, and reach the
-//! API through it.
+//! Starts the real hbbs binary and talks to it the way a client does: register over UDP or on
+//! a TCP or WebSocket connection, change the id over TCP, report in over HTTP, encrypt the TCP
+//! connection, and reach the API through it.
 
 use hbb_common::{
     config::Config,
@@ -242,11 +242,6 @@ async fn register_then_change_id() {
     assert_eq!(udp_register(addr, "123456789", uuid).await, RkResult::OK);
     assert_eq!(sysinfo(&server, "123456789", uuid).await, "SYSINFO_UPDATED");
 
-    // A TCP registration that is not an id change stays unsupported, as before.
-    assert_eq!(
-        tcp_change_id(addr, "", "123456789", uuid).await,
-        RkResult::NOT_SUPPORT
-    );
     assert_eq!(
         tcp_change_id(addr, "123456789", "bad id", uuid).await,
         RkResult::INVALID_ID_FORMAT
@@ -718,4 +713,137 @@ async fn websocket_behind_a_proxy() {
     assert!(ips.contains(&"203.0.113.9"), "{audits}");
     assert!(ips.contains(&"203.0.113.10"), "{audits}");
     assert!(!ips.contains(&"6.6.6.6"), "{audits}");
+}
+
+type WebSocket = tokio_tungstenite::WebSocketStream<
+    tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+>;
+
+/// The next frame the server sends down a WebSocket, empty for a heartbeat.
+async fn ws_frame(ws: &mut WebSocket, secs: u64) -> Option<Vec<u8>> {
+    use hbb_common::futures::StreamExt;
+    use tokio_tungstenite::tungstenite::Message;
+    loop {
+        match tokio::time::timeout(Duration::from_secs(secs), ws.next()).await {
+            Ok(Some(Ok(Message::Binary(bytes)))) => return Some(bytes.to_vec()),
+            Ok(Some(Ok(_))) => continue,
+            _ => return None,
+        }
+    }
+}
+
+async fn ws_send(ws: &mut WebSocket, msg: &RendezvousMessage) {
+    use hbb_common::futures::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+    ws.send(Message::Binary(msg.write_to_bytes().unwrap().into()))
+        .await
+        .unwrap();
+}
+
+fn rk_result(bytes: &[u8]) -> RkResult {
+    match RendezvousMessage::parse_from_bytes(bytes).unwrap().union {
+        Some(rendezvous_message::Union::RegisterPkResponse(r)) => r.result.enum_value().unwrap(),
+        other => panic!("unexpected reply {other:?}"),
+    }
+}
+
+/// Asks for a connection to the device the way a controlling client does, on a connection
+/// of its own.
+async fn request_connection(server: &Server, id: &str) -> FramedStream {
+    let addr: SocketAddr = format!("127.0.0.1:{}", server.port).parse().unwrap();
+    let key = base64::encode(server_key(server).0);
+    let mut stream = FramedStream::new(addr, None, 5000).await.unwrap();
+    stream.send(&punch_request(id, "", &key)).await.unwrap();
+    stream
+}
+
+fn is_connection_request(bytes: &[u8]) -> bool {
+    use rendezvous_message::Union::*;
+    matches!(
+        RendezvousMessage::parse_from_bytes(bytes).unwrap().union,
+        Some(PunchHole(_)) | Some(FetchLocalAddr(_))
+    )
+}
+
+/// A client without UDP (WebSocket, a proxy, UDP turned off) registers on its connection to
+/// the ID server and keeps it open: connection requests reach it there, and answering the
+/// server's heartbeats keeps it online. It changes its id over WebSocket as well.
+#[tokio::test(flavor = "multi_thread")]
+async fn registered_on_a_connection() {
+    let server = start_server().await;
+    let id = "300000001";
+    let uuid = b"wire-test-ws-device";
+    let (mut ws, _) =
+        tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}/ws/id", server.port + 2))
+            .await
+            .unwrap();
+    ws_send(&mut ws, &register_pk(id, "", uuid, b"a-public-key")).await;
+    let reply = ws_frame(&mut ws, 5).await.expect("no reply to the registration");
+    assert_eq!(rk_result(&reply), RkResult::OK);
+    let _asker = request_connection(&server, id).await;
+    let passed_on = ws_frame(&mut ws, 5).await.expect("the request was not passed on");
+    assert!(is_connection_request(&passed_on));
+
+    // A client with UDP turned off registers on an encrypted connection; it is left without
+    // answers below, so it gets heartbeats until the server gives up on it.
+    let addr: SocketAddr = format!("127.0.0.1:{}", server.port).parse().unwrap();
+    let mut sealed = connect_encrypted(addr, &server_key(&server)).await;
+    sealed
+        .send(&register_pk("300000003", "", b"wire-test-sealed-device", b"a-public-key"))
+        .await
+        .unwrap();
+    let reply = sealed.next_timeout(5000).await.unwrap().unwrap();
+    assert_eq!(rk_result(&reply), RkResult::OK);
+
+    // Past the time a registration lasts, answering heartbeats as the client does.
+    let registered = Instant::now();
+    let mut heartbeats = 0;
+    while registered.elapsed() < Duration::from_secs(35) {
+        let frame = ws_frame(&mut ws, 15).await.expect("the connection went quiet");
+        if frame.is_empty() {
+            heartbeats += 1;
+            use hbb_common::futures::SinkExt;
+            ws.send(tokio_tungstenite::tungstenite::Message::Binary(Vec::new().into()))
+                .await
+                .unwrap();
+        }
+    }
+    assert!(heartbeats >= 3, "{heartbeats} heartbeats");
+    // Still online, so a request still reaches it rather than being told it is offline.
+    let _asker = request_connection(&server, id).await;
+    let passed_on = ws_frame(&mut ws, 5).await.expect("the request was not passed on");
+    assert!(is_connection_request(&passed_on));
+
+    // Changing the id over WebSocket, as the client does when that is all it has.
+    let (mut change, _) =
+        tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}/ws/id", server.port + 2))
+            .await
+            .unwrap();
+    ws_send(&mut change, &register_pk("ws-laptop", id, uuid, b"")).await;
+    let reply = ws_frame(&mut change, 5).await.expect("no reply to the id change");
+    assert_eq!(rk_result(&reply), RkResult::OK);
+
+    // The encrypted connection got heartbeats, sealed like everything else on it, and was
+    // closed when they went unanswered.
+    let mut sealed_heartbeats = 0;
+    while let Some(Ok(frame)) = sealed.next_timeout(1000).await {
+        assert!(frame.is_empty());
+        sealed_heartbeats += 1;
+    }
+    assert!(sealed_heartbeats >= 2, "{sealed_heartbeats} heartbeats");
+
+    // Over plain TCP, after passing over the offer to encrypt.
+    let mut tcp = FramedStream::new(addr, None, 5000).await.unwrap();
+    let tcp_id = "300000002";
+    tcp.send(&register_pk(tcp_id, "", b"wire-test-tcp-device", b"a-public-key"))
+        .await
+        .unwrap();
+    let reply = next_message(&mut tcp).await.expect("no reply to the registration");
+    let Some(rendezvous_message::Union::RegisterPkResponse(r)) = reply.union else {
+        panic!("unexpected reply {reply:?}");
+    };
+    assert_eq!(r.result.enum_value().unwrap(), RkResult::OK);
+    let _asker = request_connection(&server, tcp_id).await;
+    let passed_on = tcp.next_timeout(5000).await.unwrap().unwrap();
+    assert!(is_connection_request(&passed_on));
 }

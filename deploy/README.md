@@ -237,6 +237,7 @@ docker run -d --name yu-desk-hbbr --network host --restart unless-stopped -v /sr
 
 客户端开启 WebSocket（`allow-websocket=Y`）或使用网页客户端时，不再走 21116、21117，而是连 `wss://<域名>/ws/id` 和 `wss://<域名>/ws/relay`，只需要开放 443。`Caddyfile` 已经把这两个路径转发到 21118、21119。用 nginx 时直接改 `nginx.conf` 里的域名和证书路径即可：它同时转发 `/ws/id`、`/ws/relay` 和其余所有请求（API、单点登录回调、控制台，到 21114）。
 
+- **UDP 不通的网络**：客户端平时用 UDP 21116 向 ID 服务器登记。所在网络丢弃 UDP 时（常见于经过代理的网关），客户端会一直显示“未就绪”，也不能修改 ID。在客户端 设置 → 网络 里打开“使用 WebSocket”即可：它改为在一条 WSS 连接上登记并保持连接，服务器每 10 秒发一次心跳，连接请求也经这条连接送达。反向代理的读超时要长于心跳间隔（`nginx.conf` 里是 300 秒）。
 - **客户端的真实地址**：反向代理通过 `X-Real-IP`（没有时看 `X-Forwarded-For` 的最后一项）告诉服务器连接来自哪里。这两个头只在连接本身来自本机或内网（也就是反向代理）时才被采信，所以有人直接连 21118、21119 或 21114 也伪造不了自己的地址。审计日志、登录限速和就近选择都用这个地址。
 - **多台中继都要能走 WSS**：使用 WebSocket 的客户端会把中继地址 `relay.example.com:21117` 换成 `wss://relay.example.com/ws/relay`，所以每台中继的机器上都要有一个这样转发到本机 21119 的 HTTPS 反向代理。
 
