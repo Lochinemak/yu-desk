@@ -740,6 +740,26 @@ async fn ws_send(ws: &mut WebSocket, msg: &RendezvousMessage) {
         .unwrap();
 }
 
+/// The online states a WebSocket client gets for the peers, one bit each from the top.
+async fn ws_online(server: &Server, peers: &[&str]) -> u8 {
+    let (mut ws, _) =
+        tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}/ws/id", server.port + 2))
+            .await
+            .unwrap();
+    let mut msg = RendezvousMessage::new();
+    msg.set_online_request(OnlineRequest {
+        id: "wire-test-asker".to_owned(),
+        peers: peers.iter().map(|p| p.to_string()).collect(),
+        ..Default::default()
+    });
+    ws_send(&mut ws, &msg).await;
+    let bytes = ws_frame(&mut ws, 5).await.expect("no reply to the online query");
+    match RendezvousMessage::parse_from_bytes(&bytes).unwrap().union {
+        Some(rendezvous_message::Union::OnlineResponse(r)) => r.states[0],
+        other => panic!("unexpected reply {other:?}"),
+    }
+}
+
 fn rk_result(bytes: &[u8]) -> RkResult {
     match RendezvousMessage::parse_from_bytes(bytes).unwrap().union {
         Some(rendezvous_message::Union::RegisterPkResponse(r)) => r.result.enum_value().unwrap(),
@@ -780,6 +800,7 @@ async fn registered_on_a_connection() {
     ws_send(&mut ws, &register_pk(id, "", uuid, b"a-public-key")).await;
     let reply = ws_frame(&mut ws, 5).await.expect("no reply to the registration");
     assert_eq!(rk_result(&reply), RkResult::OK);
+    assert_eq!(ws_online(&server, &[id, "300000009"]).await, 0x80);
     let _asker = request_connection(&server, id).await;
     let passed_on = ws_frame(&mut ws, 5).await.expect("the request was not passed on");
     assert!(is_connection_request(&passed_on));
@@ -809,6 +830,7 @@ async fn registered_on_a_connection() {
         }
     }
     assert!(heartbeats >= 3, "{heartbeats} heartbeats");
+    assert_eq!(ws_online(&server, &[id]).await, 0x80);
     // Still online, so a request still reaches it rather than being told it is offline.
     let _asker = request_connection(&server, id).await;
     let passed_on = ws_frame(&mut ws, 5).await.expect("the request was not passed on");

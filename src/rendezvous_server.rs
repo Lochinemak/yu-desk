@@ -739,6 +739,11 @@ impl RendezvousServer {
                     msg_out.set_test_nat_response(res);
                     Self::send_to_sink(sink, msg_out).await;
                 }
+                Some(rendezvous_message::Union::OnlineRequest(or)) => {
+                    // A WebSocket client asks here what others ask on the NAT test port.
+                    let msg_out = self.online_response(or.peers).await;
+                    Self::send_to_sink(sink, msg_out).await;
+                }
                 Some(rendezvous_message::Union::RegisterPk(rk)) => {
                     let mut keep_open = false;
                     let res = if !rk.old_id.is_empty() {
@@ -1024,6 +1029,14 @@ impl RendezvousServer {
         stream: &mut FramedStream,
         peers: Vec<String>,
     ) -> ResultType<()> {
+        let msg_out = self.online_response(peers).await;
+        stream.send(&msg_out).await?;
+
+        Ok(())
+    }
+
+    /// Which of the peers are online, one bit each.
+    async fn online_response(&mut self, peers: Vec<String>) -> RendezvousMessage {
         let mut states = BytesMut::zeroed((peers.len() + 7) / 8);
         for (i, peer_id) in peers.iter().enumerate() {
             if let Some(peer) = self.pm.get_in_memory(peer_id).await {
@@ -1042,9 +1055,7 @@ impl RendezvousServer {
             states: states.into(),
             ..Default::default()
         });
-        stream.send(&msg_out).await?;
-
-        Ok(())
+        msg_out
     }
 
     #[inline]
