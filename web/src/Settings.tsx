@@ -11,6 +11,7 @@ import {
 } from './api'
 import { errorText, t } from './i18n'
 import { Field, FormDialog } from './ui'
+import { Relays, WebClient } from './Network'
 import { useLoader } from './useLoader'
 
 /** Server-wide settings, for full administrators. */
@@ -19,6 +20,8 @@ export function Settings() {
     <section>
       <Smtp />
       <AdminRoles />
+      <Relays />
+      <WebClient />
     </section>
   )
 }

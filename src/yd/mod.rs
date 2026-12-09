@@ -15,9 +15,11 @@ pub(crate) mod auth;
 pub(crate) mod change_id;
 pub mod cli;
 mod config;
+mod cors;
 pub(crate) mod db;
 pub(crate) mod deploy;
 mod device;
+pub(crate) mod geoip;
 mod group_store;
 mod groups;
 mod http;
@@ -27,6 +29,7 @@ mod live;
 mod mail;
 mod oidc;
 mod perm;
+pub(crate) mod relay;
 mod strategy;
 #[cfg(test)]
 mod tests;
@@ -38,6 +41,8 @@ mod tests_access;
 mod tests_audit;
 #[cfg(test)]
 mod tests_security;
+#[cfg(test)]
+mod tests_relay;
 mod tfa;
 mod tokens;
 pub(crate) mod tunnel;
@@ -58,6 +63,9 @@ pub(crate) struct Inner {
     pub(crate) live: live::Live,
     pub(crate) tfa: tfa::Pending,
     pub(crate) switch: deploy::SwitchGrants,
+    pub(crate) geoip: geoip::GeoIp,
+    pub(crate) relays: relay::Relays,
+    pub(crate) cors: std::sync::RwLock<cors::CorsSettings>,
     #[cfg(test)]
     pub(crate) outbox: mail::Outbox,
 }
@@ -77,6 +85,9 @@ impl Yd {
     pub(crate) async fn new(cfg: Config, db_path: &str, pm: PeerMap) -> ResultType<Self> {
         let db = Db::open(db_path).await?;
         let oidc = cfg.oidc.clone().map(oidc::Provider::new).transpose()?;
+        let relay_args = crate::common::get_servers(&crate::common::get_arg("relay-servers"), "relay-servers");
+        let relays = relay::Relays::new(&relay_args, relay::load(&db).await?);
+        let cors = std::sync::RwLock::new(cors::load(&db).await?);
         let yd = Self(Arc::new(Inner {
             cfg,
             db,
@@ -86,6 +97,9 @@ impl Yd {
             live: Default::default(),
             tfa: Default::default(),
             switch: Default::default(),
+            geoip: Default::default(),
+            relays,
+            cors,
             #[cfg(test)]
             outbox: Default::default(),
         }));
@@ -125,6 +139,23 @@ impl Yd {
                     }
                 }
                 Err(err) => log::error!("Failed to start the API server: {err}"),
+            }
+        });
+        let relays = yd.clone();
+        tokio::spawn(async move {
+            let mut timer = tokio::time::interval(relay::CHECK_EVERY);
+            loop {
+                timer.tick().await;
+                relay::check_all(&relays).await;
+            }
+        });
+        let geo = yd.clone();
+        tokio::spawn(async move {
+            // Hourly: picks up a replaced GEOIP_DB file; downloads pause between attempts.
+            let mut timer = tokio::time::interval(Duration::from_secs(3600));
+            loop {
+                timer.tick().await;
+                geoip::refresh(&geo, false).await;
             }
         });
         let housekeeping = yd.clone();

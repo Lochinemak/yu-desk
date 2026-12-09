@@ -62,6 +62,7 @@ pub(super) async fn harness_at(oidc: Option<OidcConfig>, public_url: &str) -> Ha
         public_url: public_url.to_owned(),
         web_dir: dir.path().join("web"),
         oidc,
+        geoip_db: String::new(),
     };
     let yd = Yd::new(cfg, &db, pm).await.unwrap();
     // The first start creates `admin` with a random password; give it a known one.

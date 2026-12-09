@@ -647,3 +647,75 @@ async fn deployment_is_enforced_on_registration() {
     assert_eq!(res["result"], "OK");
     assert_eq!(udp_register(addr, "500000002", fresh).await, RkResult::OK);
 }
+
+/// Behind a reverse proxy (WSS), the WebSocket port and the API see the proxy's address; the
+/// proxy says whose request it carries in X-Real-IP or X-Forwarded-For, and that is the
+/// address the records show.
+#[tokio::test(flavor = "multi_thread")]
+async fn websocket_behind_a_proxy() {
+    use hbb_common::futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
+
+    let server = start_server().await;
+    let mut req = format!("ws://127.0.0.1:{}/ws/id", server.port + 2)
+        .into_client_request()
+        .unwrap();
+    req.headers_mut().insert("X-Real-IP", "203.0.113.9".parse().unwrap());
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    // The API through the WebSocket, as the web client signs in when only 443 is open.
+    let login = serde_json::json!({
+        "username": "admin", "password": ADMIN_PASSWORD, "type": "account",
+    });
+    let mut msg = RendezvousMessage::new();
+    msg.set_http_proxy_request(HttpProxyRequest {
+        method: "POST".to_owned(),
+        path: "/api/login".to_owned(),
+        body: login.to_string().into_bytes().into(),
+        ..Default::default()
+    });
+    ws.send(Message::Binary(msg.write_to_bytes().unwrap().into())).await.unwrap();
+    let reply = loop {
+        match tokio::time::timeout(Duration::from_secs(10), ws.next()).await {
+            Ok(Some(Ok(Message::Binary(bytes)))) => break RendezvousMessage::parse_from_bytes(&bytes).unwrap(),
+            Ok(Some(Ok(_))) => continue,
+            other => panic!("no reply: {other:?}"),
+        }
+    };
+    let Some(rendezvous_message::Union::HttpProxyResponse(resp)) = reply.union else {
+        panic!("unexpected reply {reply:?}");
+    };
+    let body: serde_json::Value = serde_json::from_slice(&resp.body).unwrap();
+    let token = body["access_token"].as_str().expect("signed in").to_owned();
+
+    // And over HTTP through a proxy that appends to X-Forwarded-For: its entry counts, not
+    // the one the request brought along.
+    let api = format!("http://127.0.0.1:{}", server.port - 2);
+    let http = reqwest::Client::new();
+    let resp = http
+        .post(format!("{api}/api/login"))
+        .header("X-Forwarded-For", "6.6.6.6, 203.0.113.10")
+        .body(login.to_string())
+        .send()
+        .await
+        .unwrap();
+    assert!(resp.status().is_success());
+
+    let audits: serde_json::Value = http
+        .get(format!("{api}/api/audits/console?pageSize=10"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let ips: Vec<&str> = audits["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["ip"].as_str())
+        .collect();
+    assert!(ips.contains(&"203.0.113.9"), "{audits}");
+    assert!(ips.contains(&"203.0.113.10"), "{audits}");
+    assert!(!ips.contains(&"6.6.6.6"), "{audits}");
+}

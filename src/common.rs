@@ -425,6 +425,43 @@ pub async fn listen_signal() -> Result<()> {
 }
 
 
+/// Whether a connection comes from this host or a private network: where a reverse proxy in
+/// front of the servers would be.
+pub(crate) fn is_proxy_hop(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private(),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4.is_loopback() || v4.is_private(),
+            // fc00::/7, the IPv6 counterpart of the private IPv4 ranges.
+            None => v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00,
+        },
+    }
+}
+
+/// The address a connection stands for, given its `X-Real-IP` and `X-Forwarded-For` headers.
+///
+/// They are believed only when the connection comes from a proxy hop, so that anybody who
+/// reaches a port directly from the internet cannot pick the address they appear as. Of
+/// `X-Forwarded-For` the last entry counts: the proxy in front of us appended it, while the
+/// entries before it came with the request and say whatever its sender wrote.
+pub(crate) fn forwarded_ip(peer: IpAddr, real_ip: Option<&str>, forwarded_for: Option<&str>) -> IpAddr {
+    let peer = match peer {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(peer),
+        _ => peer,
+    };
+    if !is_proxy_hop(peer) {
+        return peer;
+    }
+    real_ip
+        .and_then(|x| x.trim().parse::<IpAddr>().ok())
+        .or_else(|| {
+            forwarded_for
+                .and_then(|x| x.rsplit(',').next())
+                .and_then(|x| x.trim().parse::<IpAddr>().ok())
+        })
+        .unwrap_or(peer)
+}
+
 pub fn check_software_update() {
     const ONE_DAY_IN_SECONDS: u64 = 60 * 60 * 24;
     std::thread::spawn(move || loop {
@@ -456,6 +493,23 @@ async fn check_software_update_() -> hbb_common::ResultType<()> {
 mod tests {
     use super::*;
     use std::net::{Ipv4Addr, Ipv6Addr};
+
+    #[test]
+    fn forwarded_addresses_only_from_proxies() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let proxy = ip("127.0.0.1");
+        // Straight from the internet: the headers say nothing.
+        assert_eq!(forwarded_ip(ip("198.51.100.7"), Some("203.0.113.9"), None), ip("198.51.100.7"));
+        assert_eq!(forwarded_ip(ip("::ffff:198.51.100.7"), None, Some("203.0.113.9")), ip("198.51.100.7"));
+        // Through the proxy: X-Real-IP first, else the entry the proxy appended last.
+        assert_eq!(forwarded_ip(proxy, Some("203.0.113.9"), Some("1.1.1.1")), ip("203.0.113.9"));
+        assert_eq!(forwarded_ip(proxy, None, Some("6.6.6.6, 203.0.113.9")), ip("203.0.113.9"));
+        assert_eq!(forwarded_ip(ip("10.0.0.2"), None, Some(" 2001:db8::1 ")), ip("2001:db8::1"));
+        assert_eq!(forwarded_ip(ip("fd00::1"), Some("203.0.113.9"), None), ip("203.0.113.9"));
+        // Nothing usable: the proxy's own address.
+        assert_eq!(forwarded_ip(proxy, Some("nonsense"), None), proxy);
+        assert_eq!(forwarded_ip(proxy, None, None), proxy);
+    }
 
     #[test]
     fn argument_names_ignore_case_and_separator() {

@@ -1,6 +1,6 @@
 use super::{
-    ab, account, admin, audit, auth, config::SESSION_TTL_SECS, db::User, deploy, device, groups,
-    mail, oidc,
+    ab, account, admin, audit, auth, config::SESSION_TTL_SECS, cors, db::User, deploy, device,
+    geoip, groups, mail, oidc, relay,
     perm::{self, Grants},
     strategy, tfa, tokens, web, Yd,
 };
@@ -17,7 +17,7 @@ use axum::{
 use hbb_common::log;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 
 /// Largest request body accepted. The biggest legitimate one is a whole address book saved
 /// at once by a client that predates the per-entry routes.
@@ -159,6 +159,12 @@ pub(crate) fn router(yd: Yd) -> Router {
             get(mail::get_settings).put(mail::put_settings),
         )
         .route("/api/settings/smtp/test", post(mail::test_settings))
+        .route("/api/relays", get(relay::list).put(relay::save))
+        .route("/api/relays/check", post(relay::check))
+        .route("/api/relays/test", post(relay::test))
+        .route("/api/settings/geoip", get(geoip::get_settings).put(geoip::put_settings))
+        .route("/api/settings/geoip/update", post(geoip::update))
+        .route("/api/settings/web-client", get(cors::get_settings).put(cors::put_settings))
         .route("/api/ab", get(ab::legacy_get).post(ab::legacy_post))
         .route("/api/ab/settings", get(ab::settings).post(ab::settings))
         .route("/api/ab/personal", get(ab::personal).post(ab::personal))
@@ -181,6 +187,7 @@ pub(crate) fn router(yd: Yd) -> Router {
         .route("/api/ab/rules", get(ab::rules).delete(ab::rules_delete))
         .route("/api/ab/rule", post(ab::rule_add).patch(ab::rule_update))
         .fallback(web::serve.into_service())
+        .layer(axum::middleware::from_fn(cors::layer))
         .layer(Extension(yd))
 }
 
@@ -326,17 +333,6 @@ impl<B: Send> FromRequest<B> for Authed {
     }
 }
 
-fn is_proxy_hop(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private(),
-        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(v4) => v4.is_loopback() || v4.is_private(),
-            // fc00::/7, the IPv6 counterpart of the private IPv4 ranges.
-            None => v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00,
-        },
-    }
-}
-
 /// Address of the caller. The forwarding headers are believed only when the connection itself
 /// comes from the same host or a private network, that is from a reverse proxy in front of us;
 /// anybody connecting directly from the internet cannot pick the address they appear as.
@@ -354,27 +350,10 @@ impl<B: Send> FromRequest<B> for ClientIp {
         let Some(peer) = peer else {
             return Ok(Self(String::new()));
         };
-        let peer = match peer {
-            IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(peer),
-            _ => peer,
-        };
-        if is_proxy_hop(peer) {
-            let headers = req.headers();
-            let forwarded = headers
-                .get("x-real-ip")
-                .and_then(|x| x.to_str().ok())
-                .or_else(|| {
-                    headers
-                        .get("x-forwarded-for")
-                        .and_then(|x| x.to_str().ok())
-                        .and_then(|x| x.split(',').next())
-                })
-                .and_then(|x| x.trim().parse::<IpAddr>().ok());
-            if let Some(ip) = forwarded {
-                return Ok(Self(ip.to_string()));
-            }
-        }
-        Ok(Self(peer.to_string()))
+        let headers = req.headers();
+        let header = |name: &str| headers.get(name).and_then(|x| x.to_str().ok());
+        let ip = crate::common::forwarded_ip(peer, header("x-real-ip"), header("x-forwarded-for"));
+        Ok(Self(ip.to_string()))
     }
 }
 

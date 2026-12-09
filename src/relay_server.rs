@@ -447,24 +447,18 @@ async fn make_pair(
         use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
         let callback = |req: &Request, response: Response| {
             let headers = req.headers();
-            // X-Real-IP / X-Forwarded-For are trusted as-is so that the real
-            // client IP is preserved when the WebSocket port runs behind a
-            // reverse proxy (WSS). They are NOT validated: anyone who can reach
-            // this port directly can spoof an arbitrary IP, bypassing IP-based
-            // rate limiting / blocking and corrupting logged IPs. Do not expose
-            // the WebSocket port directly to untrusted networks; only the
-            // reverse proxy, which overwrites these headers, should be able to
-            // connect to it.
+            // X-Real-IP / X-Forwarded-For carry the client's address when the
+            // WebSocket port runs behind a reverse proxy (WSS); they are believed
+            // only from a proxy hop, so that a direct connection cannot pick the
+            // address it appears as.
             // https://github.com/rustdesk/rustdesk-server/issues/634
-            let real_ip = headers
-                .get("X-Real-IP")
-                .or_else(|| headers.get("X-Forwarded-For"))
-                .and_then(|header_value| header_value.to_str().ok());
-            if let Some(ip) = real_ip {
-                if let Ok(ip) = ip.parse() {
-                    addr = SocketAddr::new(ip, addr.port());
-                }
-            }
+            let header = |name: &str| headers.get(name).and_then(|x| x.to_str().ok());
+            let ip = crate::common::forwarded_ip(
+                addr.ip(),
+                header("X-Real-IP"),
+                header("X-Forwarded-For"),
+            );
+            addr = SocketAddr::new(ip, addr.port());
             Ok(response)
         };
         // The message bound is set in make_pair_, once the handshake is done.

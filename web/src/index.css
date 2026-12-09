@@ -611,3 +611,45 @@ input.test-to {
   flex: 0 1 260px;
   width: 260px;
 }
+
+.badge.off-danger {
+  color: var(--danger);
+}
+
+.relay-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px dashed var(--border);
+}
+
+.relay-row .span2 {
+  grid-column: span 2;
+}
+
+.relay-row input:not([type='checkbox']) {
+  width: 100%;
+  min-width: 0;
+}
+
+.relay-test {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.relay-test input {
+  width: 200px;
+}
+
+ol.steps {
+  margin: 4px 0 12px;
+  padding-left: 20px;
+}
+
+.table-wrap + .panel-box {
+  margin-top: 16px;
+}

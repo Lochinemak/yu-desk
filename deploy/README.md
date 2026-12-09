@@ -2,7 +2,7 @@
 
 yu-desk 是在官方开源 RustDesk Server（hbbs/hbbr，AGPL-3.0）基础上扩展的服务端，与原版 RustDesk 客户端兼容。本项目与 RustDesk 官方无关。
 
-目前已实现（第一至五期）：
+目前已实现（第一至六期）：
 
 - 账户登录：本地用户名密码，以及通过 Logto（或任意 OIDC 提供方）单点登录
 - 在客户端里修改设备 ID
@@ -19,9 +19,11 @@ yu-desk 是在官方开源 RustDesk Server（hbbs/hbbr，AGPL-3.0）基础上扩
 - 管理员角色：把部分管理权限交给普通用户，可限定为所有人、本人或指定的组
 - API 令牌：供脚本和客户端的 `--assign`、`--deploy` 使用，权限可细分
 - 部署控制：可要求新设备先用令牌执行 `--deploy` 才能注册；“切换控制方向”所需的服务端授权
+- 多台中继：在控制台维护中继列表，服务器持续检查各中继是否响应，按 IP 位置把连接分到离双方最近的中继
+- WebSocket：客户端可只经反向代理的 443 端口连接（WSS）；RustDesk 官方托管的网页客户端（rustdesk.com/web）可以连到本服务器
 - Web 控制台：设备、地址簿、用户、访问控制、策略、审计日志、账户安全、系统设置（中/英文）
 
-尚未实现：多中继与就近选择、自托管 Web 客户端、自定义客户端生成器、LDAP（见根目录的规划）。
+尚未实现：自定义客户端生成器、LDAP（见根目录的规划）。自托管网页客户端做不到，原因见下文“WebSocket 与网页客户端”。
 
 ## 1. 启动
 
@@ -64,7 +66,7 @@ docker logs yu-desk-hbbs 2>&1 | grep "first account"
 | TCP 21114 | API 与 Web 控制台（新增） |
 | TCP 21115、TCP/UDP 21116 | ID 服务器 |
 | TCP 21117 | 中继 |
-| TCP 21118、21119 | WebSocket（可选） |
+| TCP 21118、21119 | WebSocket（可选，建议只让反向代理访问） |
 
 推荐用反向代理给 21114 加上 HTTPS，见 `Caddyfile`。单点登录的回调地址必须是 Logto 里登记过的地址，所以用 Logto 时基本都需要域名 + HTTPS。
 
@@ -204,6 +206,52 @@ rustdesk --deploy --token <令牌>
 
 客户端在会话中点“切换控制方向”时，会先向服务器登记一次性授权（`/api/switch-grant`，用设备自己的密钥签名），对方据此反向连接回来。这次反向连接不再按访问控制规则判定，但被禁用的设备仍然无法接通。授权 2 分钟内有效，要求设备时钟误差在 5 分钟以内。
 
+### 多台中继与就近选择
+
+只有一台服务器时什么都不用做：hbbs 用 `-r`（compose 里的 `RELAY_HOST`）指定的中继。要加中继，在 **系统设置 → 中继服务器** 里编辑列表。保存后以这里的列表为准；把列表清空即回到 `-r`。
+
+每台中继都要用**同一对密钥**运行 hbbr。把数据目录里的 `id_ed25519` 和 `id_ed25519.pub` 拷到那台机器的某个目录（下面的 `/srv/yu-desk-relay`），然后：
+
+```bash
+docker run -d --name yu-desk-hbbr --network host --restart unless-stopped -v /srv/yu-desk-relay:/root ghcr.io/lochinemak/yu-desk:latest hbbr -k _
+```
+
+在那台机器上开放 TCP 21117。列表里的地址填客户端能连到的域名或 IP，端口不是 21117 时带上端口。
+
+- **健康检查**：服务器每 10 秒试连一次每台中继的端口。连不上的中继不再分配新连接，恢复后自动重新使用。全部连不上时仍按列表分配，总比不给客户端中继要好。
+- **就近选择**：知道连接双方大致在哪里、中继也有位置时，选离两边距离之和最短的中继；只知道一方时按这一方选；都不知道（比如都在内网）时轮流使用正在响应的中继。
+- **中继的位置**：默认按它的 IP 在位置库里查；中继在内网、或查出来不准时，在列表里手动填纬度和经度。
+- **IP 位置库**：在 **系统设置 → 中继服务器 → IP 位置库** 里打开“自动下载”，服务器会从 DB-IP 下载免费的城市库（CC BY 4.0，下载约 60 MB，解压后约 130 MB，存在数据目录的 `geoip/` 下），之后每月自动更新。这需要服务器能访问 `download.db-ip.com`。也可以用 `GEOIP_DB` 指定一个自己下载的 `.mmdb` 文件（DB-IP 的 City Lite，或 MaxMind 的 GeoLite2 City），文件被替换后一小时内重新载入。只有一台中继时用不到位置库。
+- 页面底部的“测试中继选择”可以输入两个 IP，看它们会分到哪台中继以及原因。
+
+### WebSocket 与网页客户端
+
+客户端开启 WebSocket（`allow-websocket=Y`）或使用网页客户端时，不再走 21116、21117，而是连 `wss://<域名>/ws/id` 和 `wss://<域名>/ws/relay`，只需要开放 443。`Caddyfile` 已经把这两个路径转发到 21118、21119。用 nginx 时参考：
+
+```nginx
+location /ws/id {
+    proxy_pass http://127.0.0.1:21118;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "Upgrade";
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_read_timeout 120s;
+}
+```
+
+`/ws/relay` 同理，转发到 21119。
+
+- **客户端的真实地址**：反向代理通过 `X-Real-IP`（没有时看 `X-Forwarded-For` 的最后一项）告诉服务器连接来自哪里。这两个头只在连接本身来自本机或内网（也就是反向代理）时才被采信，所以有人直接连 21118、21119 或 21114 也伪造不了自己的地址。审计日志、登录限速和就近选择都用这个地址。
+- **多台中继都要能走 WSS**：使用 WebSocket 的客户端会把中继地址 `relay.example.com:21117` 换成 `wss://relay.example.com/ws/relay`，所以每台中继的机器上都要有一个这样转发到本机 21119 的 HTTPS 反向代理。
+
+**网页客户端**：本项目不能自带网页客户端。RustDesk 网页客户端 V2 的核心部分从未开源，只随 RustDesk Server Pro 提供；早年开源的 V1 已被官方移除，也与现在的客户端不兼容。但 RustDesk 托管在 `https://rustdesk.com/web` 的网页客户端可以连到本服务器：
+
+1. 按上面配好 WSS。
+2. 在 **系统设置 → 网页客户端** 里勾选“允许 rustdesk.com/web 使用本服务器的 API”。浏览器只在这之后才允许那个页面调用本服务器的登录、地址簿等接口。登录仍然要密码或令牌，这个开关只决定哪个网站的页面可以发起请求。
+3. 打开 rustdesk.com/web，在 设置 → Network → ID/Relay server 里填 ID 服务器 `<域名>`、API 服务器 `https://<域名>` 和 Key。
+
+网页客户端只能作为控制端，不能被别人连接。那里的“其他允许的网站”只在你另外部署了别的网页前端时才需要。
+
 ## 5. 维护
 
 忘记密码或所有管理员都无法登录时，在数据目录里重置（同时关闭该账户的两步验证和邮箱验证码）：
@@ -220,6 +268,7 @@ docker exec -it yu-desk-hbbs rustdesk-utils set_password admin '<新密码>'
 | `ADMIN_PASSWORD` | 首次启动时 `admin` 的密码 |
 | `API_PORT` | API 端口，默认是 ID 服务器端口减 2（21114） |
 | `WEB_DIR` | 控制台静态文件目录（镜像内已设置） |
+| `GEOIP_DB` | 自备的 IP 位置库（`.mmdb`）。设置后不再自动下载 |
 
 ## 6. 本地开发
 

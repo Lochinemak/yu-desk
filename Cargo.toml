@@ -52,6 +52,7 @@ hmac = "0.12"
 sha1 = "0.10"
 data-encoding = "2"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+maxminddb = { version = "0.33", features = ["mmap"] }
 http = "0.2"
 flexi_logger = { version = "0.22", features = ["async", "use_chrono_for_offset", "dont_minimize_extra_stacks"] }
 ipnetwork = "0.20"

@@ -27,6 +27,8 @@ pub(crate) struct Config {
     /// Directory holding the built web console.
     pub(crate) web_dir: PathBuf,
     pub(crate) oidc: Option<OidcConfig>,
+    /// A city database in MaxMind's format, for picking the nearest relay.
+    pub(crate) geoip_db: String,
 }
 
 fn first_arg(names: &[&str]) -> String {
@@ -71,6 +73,7 @@ impl Config {
             public_url: trim_slash(&get_arg("PUBLIC_URL")),
             web_dir,
             oidc: Self::load_oidc(),
+            geoip_db: first_arg(&["GEOIP_DB"]),
         }
     }
 
