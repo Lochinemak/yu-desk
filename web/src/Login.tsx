@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import {
+  api,
   login,
   loginOptions,
   loginWithCode,
@@ -15,11 +16,16 @@ export function Login(props: { onSignedIn: (user: User) => void; initialError: s
   const [error, setError] = useState(props.initialError)
   const [busy, setBusy] = useState(false)
   const [providers, setProviders] = useState<string[]>([])
+  const [setupShared, setSetupShared] = useState(false)
   const [step, setStep] = useState<SecondStep>()
   const [code, setCode] = useState('')
 
   useEffect(() => {
     loginOptions().then(setProviders, () => setProviders([]))
+    api('GET', '/api/client-config/public').then(
+      () => setSetupShared(true),
+      () => setSetupShared(false),
+    )
   }, [])
 
   async function submit(e: FormEvent) {
@@ -155,6 +161,11 @@ export function Login(props: { onSignedIn: (user: User) => void; initialError: s
           {t('signIn')}
         </button>
       </form>
+      {setupShared && (
+        <a className="link" href="?setup">
+          {t('setupLink')}
+        </a>
+      )}
       <button type="button" className="link" onClick={toggleLang}>
         {t('language')}
       </button>

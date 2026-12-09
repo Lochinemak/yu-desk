@@ -1,6 +1,6 @@
 use super::{
-    ab, account, admin, audit, auth, config::SESSION_TTL_SECS, cors, db::User, deploy, device,
-    geoip, groups, mail, oidc, relay,
+    ab, account, admin, audit, auth, client_setup, config::SESSION_TTL_SECS, cors, db::User,
+    deploy, device, geoip, groups, mail, oidc, relay,
     perm::{self, Grants},
     strategy, tfa, tokens, web, Yd,
 };
@@ -165,6 +165,12 @@ pub(crate) fn router(yd: Yd) -> Router {
         .route("/api/settings/geoip", get(geoip::get_settings).put(geoip::put_settings))
         .route("/api/settings/geoip/update", post(geoip::update))
         .route("/api/settings/web-client", get(cors::get_settings).put(cors::put_settings))
+        .route("/api/client-config", get(client_setup::get))
+        .route("/api/client-config/public", get(client_setup::get_public))
+        .route(
+            "/api/settings/client-config",
+            get(client_setup::get_settings).put(client_setup::put_settings),
+        )
         .route("/api/ab", get(ab::legacy_get).post(ab::legacy_post))
         .route("/api/ab/settings", get(ab::settings).post(ab::settings))
         .route("/api/ab/personal", get(ab::personal).post(ab::personal))

@@ -1,6 +1,7 @@
-//! Relays, the IP location settings and the API's answers to other sites' pages.
+//! Relays, the IP location settings, the API's answers to other sites' pages, and the
+//! client setup people copy into their clients.
 
-use super::tests::{harness, Harness, ADMIN_PASSWORD};
+use super::tests::{harness, harness_at, Harness, ADMIN_PASSWORD};
 use hbb_common::tokio;
 use reqwest::Method;
 use serde_json::{json, Value};
@@ -146,4 +147,55 @@ async fn other_sites_pages() {
     let v = h.call(Method::PUT, "/api/settings/web-client", &admin, Some(json!({ "public": false }))).await;
     assert_eq!(v, json!({ "public": false, "origins": [] }));
     assert_eq!(allowed(&preflight("https://rustdesk.com").await.unwrap()), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn client_setup() {
+    let h = harness_at(None, "https://desk.example.com:8443").await;
+    std::fs::write(&h.yd.cfg.key_file, "svqFcMT4joeU8nJmy5E78UiZebE+TczzwNamMlPbYx4=\n").unwrap();
+    let admin = h.login("admin", ADMIN_PASSWORD).await;
+    let bob = h.user(&admin, "bob").await;
+    let v = h.call(Method::GET, "/api/client-config", &bob, None).await;
+    assert_eq!(v["host"], "desk.example.com", "{v}");
+    assert_eq!(v["api"], "https://desk.example.com:8443");
+    assert_eq!(v["relay"], "");
+    assert_eq!(v["key"], "svqFcMT4joeU8nJmy5E78UiZebE+TczzwNamMlPbYx4=");
+    let config = v["config"].as_str().unwrap();
+    let reversed: String = config.chars().rev().collect();
+    let decoded: Value =
+        serde_json::from_slice(&base64::decode_config(&reversed, base64::URL_SAFE).unwrap()).unwrap();
+    assert_eq!(decoded["host"], "desk.example.com");
+    assert_eq!(decoded["key"], v["key"]);
+    assert_eq!(v["file_name"], format!("rustdesk-licensed-{config}.exe"));
+    assert_eq!(v["file_name_ok"], true);
+    assert!(v["qr"].as_str().unwrap().contains("<svg"), "{v}");
+    // Signed out: only when shared.
+    let (_, v) = h.json(Method::GET, "/api/client-config/public", "", None).await;
+    assert_eq!(v["error"], "The client setup is not shared");
+    let (status, _) = h.json(Method::GET, "/api/client-config", "", None).await;
+    assert_eq!(status, 401);
+
+    let v = h
+        .call(
+            Method::PUT,
+            "/api/settings/client-config",
+            &admin,
+            Some(json!({ "host": " id.example.com:21116 ", "api": "https://api.example.com/", "public": true })),
+        )
+        .await;
+    assert_eq!(v["settings"]["host"], "id.example.com:21116", "{v}");
+    assert_eq!(v["settings"]["api"], "https://api.example.com");
+    assert_eq!(v["default_host"], "desk.example.com");
+    let (_, v) = h.json(Method::GET, "/api/client-config/public", "", None).await;
+    assert_eq!((&v["host"], &v["api"]), (&json!("id.example.com:21116"), &json!("https://api.example.com")), "{v}");
+    for (body, needle) in [
+        (json!({ "host": "https://x" }), "host or host:port"),
+        (json!({ "relay": "a b" }), "host or host:port"),
+        (json!({ "api": "desk.example.com" }), "https://"),
+    ] {
+        let v = h.call(Method::PUT, "/api/settings/client-config", &admin, Some(body)).await;
+        assert!(v["error"].as_str().unwrap_or_default().contains(needle), "{v}");
+    }
+    let v = h.call(Method::PUT, "/api/settings/client-config", &bob, Some(json!({ "public": false }))).await;
+    assert_eq!(v["error"], "Admin required!");
 }

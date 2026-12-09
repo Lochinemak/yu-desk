@@ -653,3 +653,49 @@ ol.steps {
 .table-wrap + .panel-box {
   margin-top: 16px;
 }
+
+.setup-value {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+}
+
+.setup-value > .muted {
+  flex: 0 0 90px;
+}
+
+.setup-value code {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--off-bg);
+}
+
+code.wrap-all {
+  word-break: break-all;
+  user-select: all;
+}
+
+button.small-button {
+  flex: none;
+  padding: 4px 10px;
+}
+
+.setup-phone {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.setup-phone img.qr {
+  margin: 0 0 12px;
+}
+
+.public-page {
+  max-width: 820px;
+  margin: 0 auto;
+  padding: 24px 16px;
+}

@@ -29,6 +29,8 @@ pub(crate) struct Config {
     pub(crate) oidc: Option<OidcConfig>,
     /// A city database in MaxMind's format, for picking the nearest relay.
     pub(crate) geoip_db: String,
+    /// The public key clients are given; hbbs writes it into its working directory.
+    pub(crate) key_file: PathBuf,
 }
 
 fn first_arg(names: &[&str]) -> String {
@@ -74,6 +76,7 @@ impl Config {
             web_dir,
             oidc: Self::load_oidc(),
             geoip_db: first_arg(&["GEOIP_DB"]),
+            key_file: PathBuf::from("id_ed25519.pub"),
         }
     }
 

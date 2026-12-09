@@ -14,6 +14,7 @@ mod audit_store;
 pub(crate) mod auth;
 pub(crate) mod change_id;
 pub mod cli;
+mod client_setup;
 mod config;
 mod cors;
 pub(crate) mod db;

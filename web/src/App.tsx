@@ -3,6 +3,7 @@ import { Access } from './Access'
 import { Account } from './Account'
 import { AddressBooks } from './AddressBooks'
 import { Audits } from './Audits'
+import { ClientSetup, PublicSetup } from './ClientSetup'
 import {
   api,
   can,
@@ -31,9 +32,12 @@ type Tab =
   | 'audit'
   | 'account'
   | 'settings'
+  | 'client'
 
 /** The invitation a link in an email brought the browser here with. */
 const inviteToken = new URLSearchParams(location.search).get('invite')
+/** The client setup, opened from the login page. */
+const setupPage = new URLSearchParams(location.search).has('setup')
 
 export default function App() {
   useLang()
@@ -68,6 +72,7 @@ export default function App() {
   }
 
   if (inviteToken) return <Invite token={inviteToken} />
+  if (setupPage) return <PublicSetup />
   if (me === undefined) return <p className="muted center">{t('loading')}</p>
   if (me === null) {
     return (
@@ -141,6 +146,8 @@ export default function App() {
           <Account me={me} onChanged={refreshMe} />
         ) : tab === 'settings' ? (
           <Settings />
+        ) : tab === 'client' ? (
+          <ClientSetup me={me} />
         ) : tab === 'books' ? (
           <AddressBooks me={me} />
         ) : (
@@ -170,6 +177,7 @@ function visibleTabs(me: User): [Tab, Key][] {
     ['access', 'accessControl', me.is_admin],
     ['strategies', 'strategies', can(me, P.strategiesView)],
     ['audit', 'audit', can(me, P.auditsView)],
+    ['client', 'clientSetup', true],
     ['account', 'security', true],
     ['settings', 'settings', me.is_admin],
   ]

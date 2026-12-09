@@ -2,7 +2,7 @@
 
 yu-desk 是在官方开源 RustDesk Server（hbbs/hbbr，AGPL-3.0）基础上扩展的服务端，与原版 RustDesk 客户端兼容。本项目与 RustDesk 官方无关。
 
-目前已实现（第一至六期）：
+目前已实现（第一至七期）：
 
 - 账户登录：本地用户名密码，以及通过 Logto（或任意 OIDC 提供方）单点登录
 - 在客户端里修改设备 ID
@@ -21,9 +21,10 @@ yu-desk 是在官方开源 RustDesk Server（hbbs/hbbr，AGPL-3.0）基础上扩
 - 部署控制：可要求新设备先用令牌执行 `--deploy` 才能注册；“切换控制方向”所需的服务端授权
 - 多台中继：在控制台维护中继列表，服务器持续检查各中继是否响应，按 IP 位置把连接分到离双方最近的中继
 - WebSocket：客户端可只经反向代理的 443 端口连接（WSS）；RustDesk 官方托管的网页客户端（rustdesk.com/web）可以连到本服务器
-- Web 控制台：设备、地址簿、用户、访问控制、策略、审计日志、账户安全、系统设置（中/英文）
+- 客户端设置页：给出改名即用的 Windows 安装包文件名、手机扫码用的二维码、可导入的配置字符串，可选择在登录页公开
+- Web 控制台：设备、地址簿、用户、访问控制、策略、审计日志、客户端设置、账户安全、系统设置（中/英文）
 
-尚未实现：自定义客户端生成器、LDAP（见根目录的规划）。自托管网页客户端做不到，原因见下文“WebSocket 与网页客户端”。
+不打算实现：自定义客户端生成器（原版客户端只接受 RustDesk 私钥签名的定制配置，第三方只能从源码重新编译整个客户端；上面的设置页覆盖了“装好就连到本服务器”这一需求）、LDAP。自托管网页客户端做不到，原因见下文“WebSocket 与网页客户端”。
 
 ## 1. 启动
 
@@ -68,7 +69,7 @@ docker logs yu-desk-hbbs 2>&1 | grep "first account"
 | TCP 21117 | 中继 |
 | TCP 21118、21119 | WebSocket（可选，建议只让反向代理访问） |
 
-推荐用反向代理给 21114 加上 HTTPS，见 `Caddyfile`。单点登录的回调地址必须是 Logto 里登记过的地址，所以用 Logto 时基本都需要域名 + HTTPS。
+推荐用反向代理给 21114 加上 HTTPS，见 `Caddyfile`（Caddy）或 `nginx.conf`（nginx）。单点登录的回调地址必须是 Logto 里登记过的地址，所以用 Logto 时基本都需要域名 + HTTPS。
 
 ## 3. 接入 Logto
 
@@ -86,7 +87,15 @@ docker logs yu-desk-hbbs 2>&1 | grep "first account"
 
 ## 4. 客户端设置
 
-在 RustDesk 客户端的 设置 → 网络 → ID/中继服务器 中填写：
+最省事的是用控制台的 **客户端设置** 页，它根据服务器的公钥和 `PUBLIC_URL` 给出下面几种方式，都用官方客户端，不用手动填写：
+
+- **Windows 安装包改名**：把官方安装包改成页面上给出的 `rustdesk-licensed-<配置字符串>.exe` 再运行，安装后自动使用本服务器。
+- **手机扫码**：手机客户端的 设置 → ID/中继服务器 右上角有扫码按钮，扫页面上的二维码。
+- **配置字符串**：复制后在电脑客户端的 设置 → 网络 → ID/中继服务器 里从剪贴板导入；批量部署时可在已安装的电脑上以管理员身份运行 `rustdesk --config <配置字符串>`。
+
+配置字符串里只有 ID 服务器、中继、API 地址和公钥，没有机密信息。管理员可在该页修改给客户端的地址（例如 ID 服务器用另一个域名），也可以勾选“在登录页提供这个页面”，让还没有账户的人从登录页的链接打开它（地址是 `https://<你的域名>/?setup`）。
+
+也可以手动在 RustDesk 客户端的 设置 → 网络 → ID/中继服务器 中填写：
 
 - ID 服务器：`<你的域名或 IP>`
 - API 服务器：`https://<你的域名>`（没有反向代理时可留空，客户端会自动使用 `http://<ID 服务器>:21114`）
@@ -226,20 +235,7 @@ docker run -d --name yu-desk-hbbr --network host --restart unless-stopped -v /sr
 
 ### WebSocket 与网页客户端
 
-客户端开启 WebSocket（`allow-websocket=Y`）或使用网页客户端时，不再走 21116、21117，而是连 `wss://<域名>/ws/id` 和 `wss://<域名>/ws/relay`，只需要开放 443。`Caddyfile` 已经把这两个路径转发到 21118、21119。用 nginx 时参考：
-
-```nginx
-location /ws/id {
-    proxy_pass http://127.0.0.1:21118;
-    proxy_http_version 1.1;
-    proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection "Upgrade";
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_read_timeout 120s;
-}
-```
-
-`/ws/relay` 同理，转发到 21119。
+客户端开启 WebSocket（`allow-websocket=Y`）或使用网页客户端时，不再走 21116、21117，而是连 `wss://<域名>/ws/id` 和 `wss://<域名>/ws/relay`，只需要开放 443。`Caddyfile` 已经把这两个路径转发到 21118、21119。用 nginx 时直接改 `nginx.conf` 里的域名和证书路径即可：它同时转发 `/ws/id`、`/ws/relay` 和其余所有请求（API、单点登录回调、控制台，到 21114）。
 
 - **客户端的真实地址**：反向代理通过 `X-Real-IP`（没有时看 `X-Forwarded-For` 的最后一项）告诉服务器连接来自哪里。这两个头只在连接本身来自本机或内网（也就是反向代理）时才被采信，所以有人直接连 21118、21119 或 21114 也伪造不了自己的地址。审计日志、登录限速和就近选择都用这个地址。
 - **多台中继都要能走 WSS**：使用 WebSocket 的客户端会把中继地址 `relay.example.com:21117` 换成 `wss://relay.example.com/ws/relay`，所以每台中继的机器上都要有一个这样转发到本机 21119 的 HTTPS 反向代理。

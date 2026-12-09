@@ -125,7 +125,7 @@ pub(crate) fn otpauth_url(account: &str, secret: &str) -> String {
     )
 }
 
-fn qr_svg(text: &str) -> Option<String> {
+pub(crate) fn qr_svg(text: &str) -> Option<String> {
     use qrcode::render::svg;
     let code = qrcode::QrCode::new(text.as_bytes()).ok()?;
     Some(
