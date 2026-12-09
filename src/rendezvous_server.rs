@@ -158,6 +158,7 @@ pub struct RendezvousServer {
     relay_servers0: Arc<RelayServers>,
     rendezvous_servers: Arc<Vec<String>>,
     inner: Arc<Inner>,
+    yd: crate::yd::Yd,
 }
 
 enum LoopFailure {
@@ -185,6 +186,7 @@ impl RendezvousServer {
         let nat_port = port - 1;
         let ws_port = port + 2;
         let pm = PeerMap::new().await?;
+        let yd = crate::yd::Yd::start(bind_addr, port, pm.clone()).await?;
         log::info!("serial={}", serial);
         let rendezvous_servers = get_servers(&get_arg("rendezvous-servers"), "rendezvous-servers");
         let mut socket = create_udp_listener(bind_addr, port, rmem).await?;
@@ -220,6 +222,7 @@ impl RendezvousServer {
                 mask,
                 local_ip,
             }),
+            yd,
         };
         log::info!("mask: {:?}", rs.inner.mask);
         log::info!("local-ip: {:?}", rs.inner.local_ip);
@@ -658,8 +661,15 @@ impl RendezvousServer {
                     msg_out.set_test_nat_response(res);
                     Self::send_to_sink(sink, msg_out).await;
                 }
-                Some(rendezvous_message::Union::RegisterPk(_)) => {
-                    let res = register_pk_response::Result::NOT_SUPPORT;
+                Some(rendezvous_message::Union::RegisterPk(rk)) => {
+                    // Over TCP this message is only meaningful as a request to change id.
+                    let res = if rk.old_id.is_empty() || ws {
+                        register_pk_response::Result::NOT_SUPPORT
+                    } else {
+                        let ip = try_into_v4(addr).ip().to_string();
+                        crate::yd::change_id::change_id(&self.yd, &rk.old_id, &rk.id, &rk.uuid, &ip)
+                            .await
+                    };
                     let mut msg_out = RendezvousMessage::new();
                     msg_out.set_register_pk_response(RegisterPkResponse {
                         result: res.into(),

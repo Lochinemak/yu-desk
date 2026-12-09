@@ -1,0 +1,142 @@
+//! Account, device and console services that run inside the hbbs process.
+//!
+//! hbbs itself only knows peers and keys. Everything a client needs once somebody signs in
+//! (the HTTP API on the port two below the rendezvous port, the web console, changing a
+//! device id) lives here, next to the rendezvous code so that both share the peer table.
+
+mod account;
+mod admin;
+pub(crate) mod auth;
+pub(crate) mod change_id;
+pub mod cli;
+mod config;
+pub(crate) mod db;
+mod device;
+mod http;
+mod limiter;
+mod oidc;
+#[cfg(test)]
+mod tests;
+mod web;
+
+use crate::peer::PeerMap;
+use config::Config;
+use db::{Db, NewUser};
+use hbb_common::{log, tokio, ResultType};
+use std::{net::IpAddr, sync::Arc, time::Duration};
+
+pub(crate) struct Inner {
+    pub(crate) cfg: Config,
+    pub(crate) db: Db,
+    pub(crate) pm: PeerMap,
+    pub(crate) oidc: Option<oidc::Provider>,
+    pub(crate) limiter: limiter::Limiter,
+}
+
+#[derive(Clone)]
+pub(crate) struct Yd(Arc<Inner>);
+
+impl std::ops::Deref for Yd {
+    type Target = Inner;
+    fn deref(&self) -> &Inner {
+        &self.0
+    }
+}
+
+impl Yd {
+    /// Opens the database and prepares the services, without listening anywhere yet.
+    pub(crate) async fn new(cfg: Config, db_path: &str, pm: PeerMap) -> ResultType<Self> {
+        let db = Db::open(db_path).await?;
+        let oidc = cfg.oidc.clone().map(oidc::Provider::new).transpose()?;
+        let yd = Self(Arc::new(Inner {
+            cfg,
+            db,
+            pm,
+            oidc,
+            limiter: Default::default(),
+        }));
+        yd.ensure_admin().await?;
+        Ok(yd)
+    }
+
+    /// Called once by hbbs at startup.
+    pub(crate) async fn start(
+        bind_addr: Option<IpAddr>,
+        rendezvous_port: i32,
+        pm: PeerMap,
+    ) -> ResultType<Self> {
+        let cfg = Config::load(rendezvous_port);
+        let yd = Self::new(cfg, &db::default_db_path(), pm).await?;
+        let listener = crate::common::listen_tcp(bind_addr, yd.cfg.api_port).await?;
+        log::info!("Listening on tcp {} for the API and web console", listener.local_addr()?);
+        match &yd.cfg.oidc {
+            Some(oidc) => log::info!("Single sign-on: {} ({})", oidc.name, oidc.issuer),
+            None => log::info!("Single sign-on: not configured"),
+        }
+        if yd.cfg.oidc.is_some() && yd.cfg.public_url.is_empty() {
+            log::warn!(
+                "PUBLIC_URL is not set: the sign-on callback address is taken from what each client reports"
+            );
+        }
+        let app = http::router(yd.clone());
+        let std_listener = listener.into_std()?;
+        tokio::spawn(async move {
+            match axum::Server::from_tcp(std_listener) {
+                Ok(server) => {
+                    if let Err(err) = server
+                        .serve(app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+                        .await
+                    {
+                        log::error!("API server stopped: {err}");
+                    }
+                }
+                Err(err) => log::error!("Failed to start the API server: {err}"),
+            }
+        });
+        let housekeeping = yd.clone();
+        tokio::spawn(async move {
+            let mut timer = tokio::time::interval(Duration::from_secs(3600));
+            loop {
+                timer.tick().await;
+                if let Err(err) = housekeeping.db.purge_expired_sessions().await {
+                    log::warn!("Failed to purge expired sessions: {err}");
+                }
+                housekeeping.limiter.purge();
+                if let Some(oidc) = &housekeeping.oidc {
+                    oidc.purge();
+                }
+            }
+        });
+        Ok(yd)
+    }
+
+    /// A fresh install has nobody who could sign in, so the first start creates an admin.
+    async fn ensure_admin(&self) -> ResultType<()> {
+        if self.db.user_count().await? > 0 {
+            return Ok(());
+        }
+        let preset = crate::common::get_arg("ADMIN_PASSWORD");
+        let password = if preset.is_empty() {
+            auth::random_password()
+        } else {
+            preset.clone()
+        };
+        let hash = auth::hash_password(&password).await?;
+        self.db
+            .create_user(NewUser {
+                name: "admin",
+                password_hash: &hash,
+                is_admin: true,
+                ..Default::default()
+            })
+            .await?;
+        if preset.is_empty() {
+            log::warn!(
+                "Created the first account. User name: admin  Password: {password}  (shown only this once; change it after signing in)"
+            );
+        } else {
+            log::info!("Created the first account 'admin' with the password from ADMIN_PASSWORD");
+        }
+        Ok(())
+    }
+}

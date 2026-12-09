@@ -1,0 +1,3 @@
+# Do not install a version until it has been public for a day, so that a compromised
+# release has time to be noticed and withdrawn first.
+minimumReleaseAge: 1440

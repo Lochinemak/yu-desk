@@ -1,0 +1,36 @@
+# yu-desk: ID server + API + web console (hbbs) and relay (hbbr).
+#
+#   cp .env.example .env    # then fill it in
+#   docker compose up -d --build
+#
+# Host networking is used, as the upstream project recommends, so that the servers see the
+# real addresses of clients. Open these ports on the firewall:
+#   TCP 21115-21117, UDP 21116   always
+#   TCP 21114                    only if clients reach the API directly instead of through
+#                                the reverse proxy (see Caddyfile)
+#   TCP 21118, 21119             only for WebSocket clients without the reverse proxy
+
+services:
+  hbbs:
+    build: ..
+    image: yu-desk:latest
+    container_name: yu-desk-hbbs
+    network_mode: host
+    restart: unless-stopped
+    command: hbbs -r ${RELAY_HOST:?set RELAY_HOST in .env}:21117 -k _
+    env_file: .env
+    volumes:
+      # Reuse the data directory of an existing RustDesk server here to keep its key pair
+      # and device list.
+      - ${DATA_DIR:-./data}:/root
+    depends_on:
+      - hbbr
+
+  hbbr:
+    image: yu-desk:latest
+    container_name: yu-desk-hbbr
+    network_mode: host
+    restart: unless-stopped
+    command: hbbr -k _
+    volumes:
+      - ${DATA_DIR:-./data}:/root

@@ -1,0 +1,14 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "yu-desk-dev",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "mkdir -p target/dev-data && cd target/dev-data && WEB_DIR=../../web/dist ADMIN_PASSWORD=dev-only-password exec ../debug/hbbs -p 31116"
+      ],
+      "port": 31114
+    }
+  ]
+}

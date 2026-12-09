@@ -1,0 +1,13 @@
+.git
+.claude
+.github
+.vscode
+target
+web/node_modules
+web/dist
+deploy
+data
+ui
+**/.DS_Store
+id_ed25519*
+test.*

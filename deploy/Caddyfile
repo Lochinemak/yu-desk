@@ -1,0 +1,15 @@
+# Example reverse proxy: HTTPS for the API, the web console and WebSocket clients.
+# Caddy obtains the certificate by itself; replace the host name with yours.
+#
+# In the RustDesk client set:
+#   ID server:   desk.example.com
+#   API server:  https://desk.example.com
+#   Key:         contents of id_ed25519.pub
+
+desk.example.com {
+	# WebSocket transport of the ID server and the relay.
+	reverse_proxy /ws/id* 127.0.0.1:21118
+	reverse_proxy /ws/relay* 127.0.0.1:21119
+	# Everything else: API and web console.
+	reverse_proxy 127.0.0.1:21114
+}

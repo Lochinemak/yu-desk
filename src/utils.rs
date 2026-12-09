@@ -14,7 +14,8 @@ fn print_help() {
 Available Commands:
     genkeypair                                   Generate a new keypair
     validatekeypair [public key] [secret key]    Validate an existing keypair
-    doctor [rustdesk-server]                     Check for server connection problems"
+    doctor [rustdesk-server]                     Check for server connection problems
+    set_password [user] [password]               Set the password of an account (run in the data directory)"
     );
     process::exit(0x0001);
 }
@@ -158,6 +159,18 @@ fn main() {
                 process::exit(0x0001);
             }
             println!("Key pair is VALID");
+        }
+        "set_password" => {
+            if args.len() <= 3 {
+                error_then_help("You must supply both the user name and the new password");
+            }
+            match hbbs::yd::cli::set_password(args[2].as_str(), args[3].as_str()) {
+                Ok(msg) => println!("{msg}"),
+                Err(e) => {
+                    println!("{e}");
+                    process::exit(0x0001);
+                }
+            }
         }
         "doctor" => {
             if args.len() <= 2 {

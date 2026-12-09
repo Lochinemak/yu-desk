@@ -85,11 +85,28 @@ impl PeerMap {
             db
         });
         log::info!("DB_URL={}", db);
+        Self::with_db(&db).await
+    }
+
+    pub(crate) async fn with_db(db: &str) -> ResultType<Self> {
         let pm = Self {
             map: Default::default(),
-            db: database::Database::new(&db).await?,
+            db: database::Database::new(db).await?,
         };
         Ok(pm)
+    }
+
+    /// Moves the in-memory entry of a peer whose id was changed in the database.
+    pub(crate) async fn rename(&self, old_id: &str, new_id: &str) {
+        let mut w = self.map.write().await;
+        if let Some(peer) = w.remove(old_id) {
+            w.insert(new_id.to_owned(), peer);
+        }
+    }
+
+    /// Forgets a peer that was deleted from the database.
+    pub(crate) async fn remove(&self, id: &str) {
+        self.map.write().await.remove(id);
     }
 
     #[inline]
