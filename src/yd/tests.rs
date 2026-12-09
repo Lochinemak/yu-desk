@@ -443,14 +443,15 @@ async fn user_management() {
     }
 
     let bob_token = h.login("bob", "bob-password").await;
-    // Not an administrator: no user management, and only themselves in listings.
+    // Not an administrator: no user management; what the client's group tab asks for is
+    // the users of their own group.
     let (_, res) = h.json(Method::GET, "/api/users", &bob_token, None).await;
     assert_eq!(res["error"], "Admin required!");
     let (_, res) = h
         .json(Method::GET, "/api/users?accessible=&status=1", &bob_token, None)
         .await;
-    assert_eq!(res["total"], 1);
-    assert_eq!(res["data"][0]["name"], "bob");
+    assert_eq!(res["total"], 2);
+    assert_eq!(res["data"][1]["name"], "bob");
     let (_, res) = h
         .json(
             Method::POST,
@@ -649,7 +650,7 @@ async fn unknown_api_paths_are_404_json() {
     let h = harness(None).await;
     // The client takes a 404 for "this server has no such feature" and carries on without
     // it, so an API path nobody serves must not fall through to the console.
-    let (status, body) = h.json(Method::POST, "/api/audit/conn", "", None).await;
+    let (status, body) = h.json(Method::POST, "/api/record", "", None).await;
     assert_eq!(status, 404);
     assert!(body["error"].is_string());
     // No console files installed in this test.

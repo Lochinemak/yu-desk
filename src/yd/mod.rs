@@ -6,21 +6,34 @@
 
 mod ab;
 mod ab_store;
+pub(crate) mod access;
 mod account;
 mod admin;
+mod audit;
+mod audit_store;
 pub(crate) mod auth;
 pub(crate) mod change_id;
 pub mod cli;
 mod config;
 pub(crate) mod db;
 mod device;
+mod group_store;
+mod groups;
 mod http;
+pub(crate) mod kx;
 mod limiter;
+mod live;
 mod oidc;
+mod strategy;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_ab;
+#[cfg(test)]
+mod tests_access;
+#[cfg(test)]
+mod tests_audit;
+pub(crate) mod tunnel;
 mod web;
 
 use crate::peer::PeerMap;
@@ -35,6 +48,7 @@ pub(crate) struct Inner {
     pub(crate) pm: PeerMap,
     pub(crate) oidc: Option<oidc::Provider>,
     pub(crate) limiter: limiter::Limiter,
+    pub(crate) live: live::Live,
 }
 
 #[derive(Clone)]
@@ -58,6 +72,7 @@ impl Yd {
             pm,
             oidc,
             limiter: Default::default(),
+            live: Default::default(),
         }));
         yd.ensure_admin().await?;
         Ok(yd)
@@ -106,6 +121,10 @@ impl Yd {
                     log::warn!("Failed to purge expired sessions: {err}");
                 }
                 housekeeping.limiter.purge();
+                housekeeping.live.purge();
+                if let Err(err) = audit::purge(&housekeeping).await {
+                    log::warn!("Failed to purge old audit records: {err}");
+                }
                 if let Some(oidc) = &housekeeping.oidc {
                     oidc.purge();
                 }

@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
+import { Access } from './Access'
 import { AddressBooks } from './AddressBooks'
+import { Audits } from './Audits'
 import {
   api,
   finishSingleSignOn,
@@ -12,9 +14,10 @@ import { Devices } from './Devices'
 import { errorText, t, toggleLang, useLang } from './i18n'
 import { Login } from './Login'
 import { Field, FormDialog } from './ui'
+import { Strategies } from './Strategies'
 import { Users } from './Users'
 
-type Tab = 'devices' | 'books' | 'users'
+type Tab = 'devices' | 'books' | 'users' | 'access' | 'strategies' | 'audit'
 
 export default function App() {
   useLang()
@@ -88,6 +91,33 @@ export default function App() {
               {t('users')}
             </button>
           )}
+          {me.is_admin && (
+            <button
+              type="button"
+              className={tab === 'access' ? 'tab active' : 'tab'}
+              onClick={() => setTab('access')}
+            >
+              {t('accessControl')}
+            </button>
+          )}
+          {me.is_admin && (
+            <button
+              type="button"
+              className={tab === 'strategies' ? 'tab active' : 'tab'}
+              onClick={() => setTab('strategies')}
+            >
+              {t('strategies')}
+            </button>
+          )}
+          {me.is_admin && (
+            <button
+              type="button"
+              className={tab === 'audit' ? 'tab active' : 'tab'}
+              onClick={() => setTab('audit')}
+            >
+              {t('audit')}
+            </button>
+          )}
         </nav>
         <span className="spacer" />
         <span className="muted">{me.display_name || me.name}</span>
@@ -113,6 +143,12 @@ export default function App() {
         )}
         {tab === 'users' && me.is_admin ? (
           <Users me={me} />
+        ) : tab === 'access' && me.is_admin ? (
+          <Access />
+        ) : tab === 'strategies' && me.is_admin ? (
+          <Strategies />
+        ) : tab === 'audit' && me.is_admin ? (
+          <Audits />
         ) : tab === 'books' ? (
           <AddressBooks me={me} />
         ) : (

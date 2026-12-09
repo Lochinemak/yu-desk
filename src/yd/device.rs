@@ -1,6 +1,7 @@
 //! What every client reports about itself, signed in or not: who it is and that it is alive.
 
 use super::{
+    audit,
     db::SysInfo,
     http::{ApiResult, ClientIp, RawBody},
     Yd,
@@ -68,20 +69,26 @@ pub(crate) async fn heartbeat(
     if !yd.device_verified(id, uuid).await {
         return Ok(Json(json!({})));
     }
-    let conns = match beat.get("conns") {
-        Some(Value::Array(conns)) if conns.len() <= 256 => Value::Array(conns.clone()).to_string(),
-        _ => "[]".to_owned(),
+    let alive: Vec<i64> = match beat.get("conns") {
+        Some(Value::Array(conns)) if conns.len() <= 256 => {
+            conns.iter().filter_map(|x| x.as_i64()).collect()
+        }
+        _ => Vec::new(),
     };
-    if yd.db.touch_heartbeat(id, uuid, &ip, &conns).await? {
-        Ok(Json(json!({})))
-    } else {
+    let conns = serde_json::to_string(&alive).unwrap_or_else(|_| "[]".to_owned());
+    let mut reply = serde_json::Map::new();
+    if !yd.db.touch_heartbeat(id, uuid, &ip, &conns).await? {
         // We know the peer but hold no details for it: ask the client to upload them.
-        Ok(Json(json!({ "sysinfo": true })))
+        reply.insert("sysinfo".to_owned(), json!(true));
     }
-}
-
-/// Whether the user may see a device owned by `owner` in listings: administrators see every
-/// device, everybody else their own.
-pub(crate) fn visible_to(user: &super::db::User, owner: Option<i64>) -> bool {
-    user.is_admin || owner == Some(user.id)
+    let disconnect = audit::on_heartbeat(&yd, id, &alive).await?;
+    if !disconnect.is_empty() {
+        reply.insert("disconnect".to_owned(), json!(disconnect));
+    }
+    let reported = beat.get("modified_at").and_then(|x| x.as_i64()).unwrap_or(0);
+    if let Some((options, version)) = yd.db.strategy_update(id, reported).await? {
+        reply.insert("strategy".to_owned(), json!({ "config_options": options }));
+        reply.insert("modified_at".to_owned(), json!(version));
+    }
+    Ok(Json(Value::Object(reply)))
 }

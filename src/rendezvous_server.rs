@@ -53,6 +53,8 @@ type WsSink = SplitSink<tokio_tungstenite::WebSocketStream<TcpStream>, tungsteni
 enum Sink {
     TcpStream(TcpStreamSink),
     Ws(WsSink),
+    /// A TCP connection after the key exchange: every frame is sealed.
+    Secure(TcpStreamSink, hbb_common::tcp::Encrypt),
 }
 type Sender = mpsc::UnboundedSender<Data>;
 type Receiver = mpsc::UnboundedReceiver<Data>;
@@ -91,6 +93,28 @@ fn relay_request_for_peer(request: RequestRelay, addr: SocketAddr) -> RequestRel
         control_permissions: MessageField::none(),
         controlled_context: MessageField::none(),
         ..request
+    }
+}
+
+/// The reference the controlled device quotes in its audit records.
+fn controlled_context(grant: &crate::yd::access::Grant) -> MessageField<ControlledContext> {
+    match &grant.audit_ref {
+        Some(conn_audit_ref) => MessageField::some(ControlledContext {
+            conn_audit_ref: conn_audit_ref.clone(),
+            ..Default::default()
+        }),
+        None => MessageField::none(),
+    }
+}
+
+/// What the controlled device is told about the permissions of whoever was let through.
+fn control_permissions(grant: &crate::yd::access::Grant) -> MessageField<ControlPermissions> {
+    match grant.permissions {
+        Some(permissions) => MessageField::some(ControlPermissions {
+            permissions,
+            ..Default::default()
+        }),
+        None => MessageField::none(),
     }
 }
 
@@ -601,13 +625,28 @@ impl RendezvousServer {
                         );
                         return false;
                     }
+                    let grant = match crate::yd::access::check(&self.yd, &rf.token, &rf.id).await {
+                        Ok(grant) => grant,
+                        Err(reason) => {
+                            let mut msg_out = RendezvousMessage::new();
+                            msg_out.set_relay_response(RelayResponse {
+                                refuse_reason: reason,
+                                ..Default::default()
+                            });
+                            Self::send_to_sink(sink, msg_out).await;
+                            return false;
+                        }
+                    };
                     // there maybe several attempt, so sink can be none
                     if let Some(sink) = sink.take() {
                         self.tcp_punch.lock().await.insert(try_into_v4(addr), sink);
                     }
                     if let Some(peer) = self.pm.get_in_memory(&rf.id).await {
                         let mut msg_out = RendezvousMessage::new();
-                        msg_out.set_request_relay(relay_request_for_peer(rf, addr));
+                        let mut request = relay_request_for_peer(rf, addr);
+                        request.control_permissions = control_permissions(&grant);
+                        request.controlled_context = controlled_context(&grant);
+                        msg_out.set_request_relay(request);
                         let peer_addr = peer.read().await.socket_addr;
                         self.tx.send(Data::Msg(msg_out.into(), peer_addr)).ok();
                     }
@@ -676,6 +715,17 @@ impl RendezvousServer {
                         ..Default::default()
                     });
                     Self::send_to_sink(sink, msg_out).await;
+                }
+                Some(rendezvous_message::Union::HttpProxyRequest(req)) => {
+                    // It carries the caller's login, so only where nobody can read along:
+                    // after the key exchange, or inside the TLS a WebSocket arrives in.
+                    if matches!(sink, Some(Sink::Secure(..)) | Some(Sink::Ws(_))) {
+                        let resp = crate::yd::tunnel::handle(&self.yd, req, try_into_v4(addr)).await;
+                        let mut msg_out = RendezvousMessage::new();
+                        msg_out.set_http_proxy_response(resp);
+                        Self::send_to_sink(sink, msg_out).await;
+                        return true;
+                    }
                 }
                 _ => {}
             }
@@ -831,6 +881,18 @@ impl RendezvousServer {
                 return Ok((msg_out, None));
             }
             
+            let grant = match crate::yd::access::check(&self.yd, &ph.token, &id).await {
+                Ok(grant) => grant,
+                Err(reason) => {
+                    let mut msg_out = RendezvousMessage::new();
+                    msg_out.set_punch_hole_response(PunchHoleResponse {
+                        other_failure: reason,
+                        ..Default::default()
+                    });
+                    return Ok((msg_out, None));
+                }
+            };
+
             // record punch hole request (from addr -> peer id/peer_addr)
             record_punch_req(
                 try_into_v4(addr).ip().to_string(),
@@ -869,6 +931,8 @@ impl RendezvousServer {
                 msg_out.set_fetch_local_addr(FetchLocalAddr {
                     socket_addr,
                     relay_server,
+                    control_permissions: control_permissions(&grant),
+                    controlled_context: controlled_context(&grant),
                     ..Default::default()
                 });
             } else {
@@ -882,6 +946,8 @@ impl RendezvousServer {
                     socket_addr,
                     nat_type: ph.nat_type,
                     relay_server,
+                    control_permissions: control_permissions(&grant),
+                    controlled_context: controlled_context(&grant),
                     ..Default::default()
                 });
             }
@@ -943,6 +1009,9 @@ impl RendezvousServer {
                     }
                     Sink::Ws(ws) => {
                         allow_err!(ws.send(tungstenite::Message::Binary(Bytes::from(bytes))).await);
+                    }
+                    Sink::Secure(s, seal) => {
+                        allow_err!(s.send(Bytes::from(seal.enc(&bytes))).await);
                     }
                 }
             }
@@ -1318,9 +1387,32 @@ impl RendezvousServer {
         } else {
             let mut framed = Framed::new(stream, BytesCodec::new());
             framed.codec_mut().set_max_packet_length(*MAX_MESSAGE);
-            let (a, mut b) = framed.split();
+            let (mut a, mut b) = framed.split();
+            // Offer encryption before anything else. A client that is signed in waits for
+            // this and answers it; any other client skips over it.
+            let mut offer = self.inner.sk.as_ref().and_then(crate::yd::kx::Offer::new);
+            if let Some((_, first)) = offer.as_ref() {
+                a.send(first.clone()).await?;
+            }
             sink = Some(Sink::TcpStream(a));
-            while let Ok(Some(Ok(bytes))) = timeout(30_000, b.next()).await {
+            let mut open: Option<hbb_common::tcp::Encrypt> = None;
+            while let Ok(Some(Ok(mut bytes))) = timeout(30_000, b.next()).await {
+                // Only the first frame can be the answer to the offer.
+                if let Some((offer, _)) = offer.take() {
+                    if let Some((opener, sealer)) = offer.accept(&bytes) {
+                        open = Some(opener);
+                        if let Some(Sink::TcpStream(a)) = sink.take() {
+                            sink = Some(Sink::Secure(a, sealer));
+                        }
+                        continue;
+                    }
+                }
+                if let Some(open) = open.as_mut() {
+                    if open.dec(&mut bytes).is_err() {
+                        log::warn!("Undecipherable frame from {addr}, closing the connection");
+                        break;
+                    }
+                }
                 if !self.handle_tcp(&bytes, &mut sink, addr, key, ws).await {
                     break;
                 }

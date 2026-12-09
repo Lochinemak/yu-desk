@@ -3,8 +3,12 @@
 
 use super::{
     auth,
-    db::{Device, DeviceFilter, NewUser, User, UserPatch, STATUS_DISABLED, STATUS_NORMAL},
-    http::{ok_empty, user_payload, ApiError, ApiResult, Authed, Paging, RawBody},
+    db::{
+        Device, DeviceFilter, NewUser, User, UserPatch, DEFAULT_GROUP_ID, STATUS_DISABLED,
+        STATUS_NORMAL,
+    },
+    audit::{self, Op},
+    http::{ok_empty, user_payload, ApiError, ApiResult, Authed, ClientIp, Paging, RawBody},
     Yd,
 };
 use axum::{
@@ -54,12 +58,12 @@ pub(crate) async fn list_users(
     Query(paging): Query<Paging>,
     Query(params): Query<HashMap<String, String>>,
 ) -> ApiResult<Json<Value>> {
-    // Everybody else sees only themselves until user groups exist; the desktop client marks
-    // such requests with `accessible`.
-    let only = if authed.user.is_admin {
+    // Everybody else sees the users whose devices they may connect to; the desktop client
+    // marks such requests with `accessible`.
+    let viewer = if authed.user.is_admin {
         None
     } else if params.contains_key("accessible") {
-        Some(authed.user.id)
+        Some(&authed.user)
     } else {
         return Err(ApiError::admin_required());
     };
@@ -69,8 +73,9 @@ pub(crate) async fn list_users(
         .list_users(
             params.get("name").map(|x| x.as_str()),
             params.get("email").map(|x| x.as_str()),
+            params.get("group_name").map(|x| x.as_str()),
             params.get("status").and_then(|x| x.parse().ok()),
-            only,
+            viewer,
             limit,
             offset,
         )
@@ -88,11 +93,26 @@ struct CreateUserReq {
     note: Option<String>,
     display_name: Option<String>,
     is_admin: Option<bool>,
+    group_name: Option<String>,
+}
+
+/// The user group named in a request; an empty name means the default one.
+async fn group_named(yd: &Yd, name: &str) -> ApiResult<i64> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Ok(DEFAULT_GROUP_ID);
+    }
+    yd.db
+        .user_group_by_name(name)
+        .await?
+        .map(|x| x.id)
+        .ok_or_else(|| ApiError::msg("User group not found"))
 }
 
 pub(crate) async fn create_user(
     Extension(yd): Extension<Yd>,
     authed: Authed,
+    ClientIp(ip): ClientIp,
     body: RawBody,
 ) -> ApiResult<Json<Value>> {
     authed.require_admin()?;
@@ -107,6 +127,7 @@ pub(crate) async fn create_user(
     if yd.db.user_by_name(name).await?.is_some() {
         return Err(ApiError::msg("This user name is taken"));
     }
+    let group_id = group_named(&yd, req.group_name.as_deref().unwrap_or_default()).await?;
     let hash = auth::hash_password(&req.password).await?;
     let user = yd
         .db
@@ -117,9 +138,11 @@ pub(crate) async fn create_user(
             note: &clip(req.note.as_deref().unwrap_or_default(), 300),
             password_hash: &hash,
             is_admin: req.is_admin.unwrap_or(false),
+            group_id: Some(group_id),
             ..Default::default()
         })
         .await?;
+    audit::console(&yd, &authed.user, &ip, Op::AddUser, &user.name, json!({})).await;
     log::info!("{} created user {}", authed.user.name, user.name);
     Ok(Json(user_payload(&user)))
 }
@@ -132,11 +155,15 @@ struct UpdateUserReq {
     note: Option<String>,
     is_admin: Option<bool>,
     password: Option<String>,
+    group_name: Option<String>,
+    /// Name of a control role; empty takes the user's own role away.
+    control_role: Option<String>,
 }
 
 pub(crate) async fn update_user(
     Extension(yd): Extension<Yd>,
     authed: Authed,
+    ClientIp(ip): ClientIp,
     Path(guid): Path<String>,
     body: RawBody,
 ) -> ApiResult<Json<Value>> {
@@ -153,6 +180,21 @@ pub(crate) async fn update_user(
         is_admin: req.is_admin,
         ..Default::default()
     };
+    if let Some(name) = req.group_name.as_deref() {
+        patch.group_id = Some(group_named(&yd, name).await?);
+    }
+    if let Some(name) = req.control_role.as_deref().map(|x| x.trim()) {
+        patch.control_role_id = Some(if name.is_empty() || name == "-" {
+            None
+        } else {
+            let role = yd
+                .db
+                .control_role_by_name(name)
+                .await?
+                .ok_or_else(|| ApiError::msg("Control role not found"))?;
+            Some(role.id)
+        });
+    }
     let new_password = req.password.filter(|x| !x.is_empty());
     if let Some(password) = &new_password {
         auth::check_password_rules(password).map_err(ApiError::msg)?;
@@ -164,6 +206,7 @@ pub(crate) async fn update_user(
         let keep = (user.id == authed.user.id).then_some(authed.token_hash.as_slice());
         yd.db.delete_user_sessions(user.id, keep).await?;
     }
+    audit::console(&yd, &authed.user, &ip, Op::UpdateUser, &user.name, json!({})).await;
     log::info!("{} updated user {}", authed.user.name, user.name);
     let user = target_user(&yd, &guid).await?;
     Ok(Json(user_payload(&user)))
@@ -172,6 +215,7 @@ pub(crate) async fn update_user(
 pub(crate) async fn disable_user(
     Extension(yd): Extension<Yd>,
     authed: Authed,
+    ClientIp(ip): ClientIp,
     Path(guid): Path<String>,
 ) -> ApiResult<Response> {
     authed.require_admin()?;
@@ -190,6 +234,7 @@ pub(crate) async fn disable_user(
         )
         .await?;
     yd.db.delete_user_sessions(user.id, None).await?;
+    audit::console(&yd, &authed.user, &ip, Op::DisableUser, &user.name, json!({})).await;
     log::info!("{} disabled user {}", authed.user.name, user.name);
     Ok(ok_empty())
 }
@@ -197,6 +242,7 @@ pub(crate) async fn disable_user(
 pub(crate) async fn enable_user(
     Extension(yd): Extension<Yd>,
     authed: Authed,
+    ClientIp(ip): ClientIp,
     Path(guid): Path<String>,
 ) -> ApiResult<Response> {
     authed.require_admin()?;
@@ -210,6 +256,7 @@ pub(crate) async fn enable_user(
             },
         )
         .await?;
+    audit::console(&yd, &authed.user, &ip, Op::EnableUser, &user.name, json!({})).await;
     log::info!("{} enabled user {}", authed.user.name, user.name);
     Ok(ok_empty())
 }
@@ -217,6 +264,7 @@ pub(crate) async fn enable_user(
 pub(crate) async fn delete_user(
     Extension(yd): Extension<Yd>,
     authed: Authed,
+    ClientIp(ip): ClientIp,
     Path(guid): Path<String>,
 ) -> ApiResult<Response> {
     authed.require_admin()?;
@@ -226,6 +274,7 @@ pub(crate) async fn delete_user(
     }
     keep_an_admin(&yd, &user).await?;
     yd.db.delete_user(user.id, authed.user.id).await?;
+    audit::console(&yd, &authed.user, &ip, Op::DeleteUser, &user.name, json!({})).await;
     log::info!("{} deleted user {}", authed.user.name, user.name);
     Ok(ok_empty())
 }
@@ -264,6 +313,8 @@ async fn device_payload(yd: &Yd, d: &Device) -> Value {
         "device_name": text(&d.hostname),
         "device_username": text(&d.username),
         "user_name": text(&d.user_name),
+        "device_group_name": text(&d.device_group_name),
+        "strategy_name": text(&d.strategy_name),
         "os": text(&d.os),
         "cpu": text(&d.cpu),
         "memory": text(&d.memory),
@@ -287,8 +338,12 @@ pub(crate) async fn list_devices(
         id: params.get("id").cloned(),
         device_name: params.get("device_name").cloned(),
         user_name: params.get("user_name").cloned(),
+        device_username: params.get("device_username").cloned(),
+        group_name: params.get("group_name").cloned(),
+        device_group_name: params.get("device_group_name").cloned(),
         // Everybody else sees the devices they own.
         owner: (!authed.user.is_admin).then_some(authed.user.id),
+        ..Default::default()
     };
     let (limit, offset) = paging.limit_offset();
     let (total, devices) = yd.db.list_devices(&filter, limit, offset).await?;
@@ -299,14 +354,15 @@ pub(crate) async fn list_devices(
     Ok(Json(json!({ "total": total, "data": data })))
 }
 
-/// Devices for the group tab of the desktop client, which reads only a few fields of each.
+/// Devices for the group tab of the desktop client: the ones the user may connect to that
+/// belong to somebody. The client reads only a few fields of each.
 pub(crate) async fn list_peers(
     Extension(yd): Extension<Yd>,
     authed: Authed,
     Query(paging): Query<Paging>,
 ) -> ApiResult<Json<Value>> {
     let filter = DeviceFilter {
-        owner: (!authed.user.is_admin).then_some(authed.user.id),
+        reachable_by: (!authed.user.is_admin).then(|| authed.user.clone()),
         ..Default::default()
     };
     let (limit, offset) = paging.limit_offset();
@@ -325,17 +381,12 @@ pub(crate) async fn list_peers(
                 "status": if d.status == Some(STATUS_DISABLED) { 0 } else { 1 },
                 "user": text(&d.user_guid),
                 "user_name": text(&d.user_name),
-                "device_group_name": "",
+                "device_group_name": text(&d.device_group_name),
                 "note": text(&d.note),
             })
         })
         .collect();
     Ok(Json(json!({ "total": total, "data": data })))
-}
-
-/// Device groups do not exist yet; the desktop client asks for them on its group tab.
-pub(crate) async fn accessible_device_groups(_authed: Authed) -> Json<Value> {
-    Json(json!({ "total": 0, "data": [] }))
 }
 
 async fn target_device(yd: &Yd, guid: &str) -> ApiResult<Device> {
@@ -345,9 +396,51 @@ async fn target_device(yd: &Yd, guid: &str) -> ApiResult<Device> {
         .ok_or_else(|| ApiError::msg("Device not found"))
 }
 
+async fn set_device_enabled(
+    yd: &Yd,
+    authed: &Authed,
+    ip: &str,
+    guid: &str,
+    on: bool,
+) -> ApiResult<Response> {
+    authed.require_admin()?;
+    let device = target_device(yd, guid).await?;
+    let status = if on { STATUS_NORMAL } else { STATUS_DISABLED };
+    yd.db.set_peer_status(&device.id, status).await?;
+    let op = if on { Op::EnableDevice } else { Op::DisableDevice };
+    audit::console(yd, &authed.user, ip, op, &device.id, json!({})).await;
+    log::info!(
+        "{} {} device {}",
+        authed.user.name,
+        if on { "enabled" } else { "disabled" },
+        device.id
+    );
+    Ok(ok_empty())
+}
+
+/// A disabled device stays registered, but nobody is put through to it.
+pub(crate) async fn disable_device(
+    Extension(yd): Extension<Yd>,
+    authed: Authed,
+    ClientIp(ip): ClientIp,
+    Path(guid): Path<String>,
+) -> ApiResult<Response> {
+    set_device_enabled(&yd, &authed, &ip, &guid, false).await
+}
+
+pub(crate) async fn enable_device(
+    Extension(yd): Extension<Yd>,
+    authed: Authed,
+    ClientIp(ip): ClientIp,
+    Path(guid): Path<String>,
+) -> ApiResult<Response> {
+    set_device_enabled(&yd, &authed, &ip, &guid, true).await
+}
+
 pub(crate) async fn delete_device(
     Extension(yd): Extension<Yd>,
     authed: Authed,
+    ClientIp(ip): ClientIp,
     Path(guid): Path<String>,
 ) -> ApiResult<Response> {
     authed.require_admin()?;
@@ -355,8 +448,27 @@ pub(crate) async fn delete_device(
     yd.db.delete_device(&device.id).await?;
     // A device that is still running registers again by itself, as a new entry.
     yd.pm.remove(&device.id).await;
+    audit::console(&yd, &authed.user, &ip, Op::DeleteDevice, &device.id, json!({})).await;
     log::info!("{} deleted device {}", authed.user.name, device.id);
     Ok(ok_empty())
+}
+
+/// Ends every open connection to the device, at its next heartbeat.
+pub(crate) async fn disconnect_device(
+    Extension(yd): Extension<Yd>,
+    authed: Authed,
+    ClientIp(ip): ClientIp,
+    Path(guid): Path<String>,
+) -> ApiResult<Json<Value>> {
+    authed.require_admin()?;
+    let device = target_device(&yd, &guid).await?;
+    let count = audit::disconnect_device(&yd, &authed.user, &ip, &device.id).await?;
+    log::info!(
+        "{} asked device {} to end {count} connection(s)",
+        authed.user.name,
+        device.id
+    );
+    Ok(Json(json!({ "count": count })))
 }
 
 #[derive(Deserialize, Default)]
@@ -369,6 +481,7 @@ struct AssignReq {
 pub(crate) async fn assign_device(
     Extension(yd): Extension<Yd>,
     authed: Authed,
+    ClientIp(ip): ClientIp,
     Path(guid): Path<String>,
     body: RawBody,
 ) -> ApiResult<Response> {
@@ -390,6 +503,19 @@ pub(crate) async fn assign_device(
             };
             yd.db.assign_device(&device.id, user_id).await?;
         }
+        "device_group_name" => {
+            let group = if value.is_empty() || value == "-" {
+                None
+            } else {
+                let group = yd
+                    .db
+                    .device_group_by_name(value)
+                    .await?
+                    .ok_or_else(|| ApiError::msg("Device group not found"))?;
+                Some(group.id)
+            };
+            yd.db.set_device_group(&device.id, group).await?;
+        }
         "note" => {
             yd.db
                 .set_device_text(&device.id, "note", &clip(value, 300))
@@ -405,8 +531,30 @@ pub(crate) async fn assign_device(
                 .set_device_text(&device.id, "username", &clip(value, 255))
                 .await?
         }
+        "strategy_name" => {
+            let strategy = if value.is_empty() || value == "-" {
+                None
+            } else {
+                let strategy = yd
+                    .db
+                    .strategy_by_name(value)
+                    .await?
+                    .ok_or_else(|| ApiError::msg("Strategy not found"))?;
+                Some(strategy.id)
+            };
+            yd.db.set_device_strategy(&device.id, strategy).await?;
+        }
         _ => return Err(ApiError::msg("This kind of assignment is not supported yet")),
     }
+    audit::console(
+        &yd,
+        &authed.user,
+        &ip,
+        Op::UpdateDevice,
+        &device.id,
+        json!({ req.r#type.clone(): value }),
+    )
+    .await;
     log::info!(
         "{} set {} of device {} to {value:?}",
         authed.user.name,

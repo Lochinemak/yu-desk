@@ -1,4 +1,7 @@
-use super::{ab, account, admin, auth, config::SESSION_TTL_SECS, db::User, device, oidc, web, Yd};
+use super::{
+    ab, account, admin, audit, auth, config::SESSION_TTL_SECS, db::User, device, groups, oidc,
+    strategy, web, Yd,
+};
 use axum::{
     async_trait,
     body::{Body, HttpBody},
@@ -42,10 +45,71 @@ pub(crate) fn router(yd: Yd) -> Router {
         .route("/api/devices", get(admin::list_devices))
         .route("/api/devices/:guid", delete(admin::delete_device))
         .route("/api/devices/:guid/assign", post(admin::assign_device))
+        .route("/api/devices/:guid/disable", post(admin::disable_device))
+        .route("/api/devices/:guid/enable", post(admin::enable_device))
+        .route("/api/devices/:guid/disconnect", post(admin::disconnect_device))
+        .route("/api/audit", put(audit::put_note))
+        .route("/api/audit/conn", post(audit::post_conn))
+        .route("/api/audit/conn/active", get(audit::conn_active))
+        .route("/api/audit/file", post(audit::post_file))
+        .route("/api/audit/alarm", post(audit::post_alarm))
+        .route("/api/audits/:kind", get(audit::list))
+        .route("/api/audits/:kind/:guid/disconnect", post(audit::disconnect))
+        .route(
+            "/api/settings/audit",
+            get(audit::get_settings).put(audit::put_settings),
+        )
+        .route("/api/strategies", get(strategy::list).post(strategy::create))
+        .route("/api/strategies/assign", post(strategy::assign))
+        .route("/api/strategies/options", get(strategy::options_catalog))
+        .route(
+            "/api/strategies/:guid",
+            get(strategy::get)
+                .put(strategy::update)
+                .patch(strategy::update)
+                .delete(strategy::delete),
+        )
+        .route("/api/strategies/:guid/status", put(strategy::set_status))
         .route("/api/peers", get(admin::list_peers))
         .route(
             "/api/device-group/accessible",
-            get(admin::accessible_device_groups),
+            get(groups::accessible_device_groups),
+        )
+        .route(
+            "/api/user-groups",
+            get(groups::list_user_groups).post(groups::create_user_group),
+        )
+        .route(
+            "/api/user-groups/:guid",
+            post(groups::add_users_to_group)
+                .patch(groups::update_user_group)
+                .delete(groups::delete_user_group),
+        )
+        .route(
+            "/api/device-groups",
+            get(groups::list_device_groups).post(groups::create_device_group),
+        )
+        .route(
+            "/api/device-groups/:guid",
+            post(groups::add_devices_to_group)
+                .patch(groups::update_device_group)
+                .delete(groups::delete_device_group),
+        )
+        .route(
+            "/api/device-groups/:guid/devices",
+            delete(groups::remove_devices_from_group),
+        )
+        .route(
+            "/api/control-roles",
+            get(groups::list_control_roles).post(groups::create_control_role),
+        )
+        .route(
+            "/api/control-roles/:guid",
+            put(groups::update_control_role).delete(groups::delete_control_role),
+        )
+        .route(
+            "/api/settings/access",
+            get(groups::get_access_settings).put(groups::put_access_settings),
         )
         .route("/api/ab", get(ab::legacy_get).post(ab::legacy_post))
         .route("/api/ab/settings", get(ab::settings).post(ab::settings))
@@ -295,6 +359,9 @@ pub(crate) fn user_payload(user: &User) -> Value {
         "note": user.note,
         "status": user.status,
         "is_admin": user.is_admin,
+        "group_name": user.group_name.clone().unwrap_or_default(),
+        "control_role": user.control_role.clone().unwrap_or_default(),
+        "strategy_name": user.strategy_name.clone().unwrap_or_default(),
         "has_password": !user.password_hash.is_empty(),
         "created_at": user.created_at,
         // The desktop client refuses a user without this object.

@@ -118,7 +118,149 @@ const MIGRATIONS: &[&str] = &["
     );
     create unique index yd_ab_rule_target on yd_ab_rule (ab_id, coalesce(user_id, 0));
     create index yd_ab_rule_user on yd_ab_rule (user_id);
+", "
+    create table yd_control_role (
+        id integer primary key autoincrement,
+        guid text not null unique,
+        name text not null unique collate nocase,
+        note text not null default '',
+        permissions integer not null default 0,
+        created_at integer not null
+    );
+
+    create table yd_user_group (
+        id integer primary key autoincrement,
+        guid text not null unique,
+        name text not null unique collate nocase,
+        note text not null default '',
+        control_role_id integer,
+        created_at integer not null
+    );
+    insert into yd_user_group (id, guid, name, created_at)
+        values (1, lower(hex(randomblob(16))), 'Default', cast(strftime('%s', 'now') as integer));
+    alter table yd_user add column group_id integer not null default 1;
+    alter table yd_user add column control_role_id integer;
+    create index yd_user_group_id on yd_user (group_id);
+
+    create table yd_device_group (
+        id integer primary key autoincrement,
+        guid text not null unique,
+        name text not null unique collate nocase,
+        note text not null default '',
+        created_at integer not null
+    );
+    alter table yd_device add column device_group_id integer;
+    create index yd_device_group_id on yd_device (device_group_id);
+
+    create table yd_access_rule (
+        src_kind integer not null,
+        src_id integer not null,
+        dst_kind integer not null,
+        dst_id integer not null,
+        primary key (src_kind, src_id, dst_kind, dst_id)
+    ) without rowid;
+    create index yd_access_rule_dst on yd_access_rule (dst_kind, dst_id);
+
+    alter table yd_ab_rule add column group_id integer;
+    drop index yd_ab_rule_target;
+    create unique index yd_ab_rule_target
+        on yd_ab_rule (ab_id, coalesce(user_id, 0), coalesce(group_id, 0));
+", "
+    -- One row per incoming connection, as the controlled device reports it. The device
+    -- posts several events for a connection; they all land in its row.
+    create table yd_audit_conn (
+        id integer primary key autoincrement,
+        guid text not null unique,
+        device_id text not null,
+        conn_id integer not null,
+        session_id text not null default '',
+        ip text not null default '',
+        peer_id text not null default '',
+        peer_name text not null default '',
+        conn_type integer,
+        primary_auth integer,
+        two_factor integer,
+        user_id integer,
+        user_name text not null default '',
+        note text not null default '',
+        created_at integer not null,
+        updated_at integer not null,
+        end_time integer
+    );
+    create index yd_audit_conn_created on yd_audit_conn (created_at);
+    create index yd_audit_conn_device on yd_audit_conn (device_id, conn_id);
+    create index yd_audit_conn_open on yd_audit_conn (device_id) where end_time is null;
+
+    create table yd_audit_file (
+        id integer primary key autoincrement,
+        guid text not null unique,
+        device_id text not null,
+        peer_id text not null default '',
+        peer_name text not null default '',
+        ip text not null default '',
+        conn_id integer not null default 0,
+        typ integer not null,
+        path text not null default '',
+        is_file integer not null default 0,
+        num integer not null default 0,
+        files text not null default '[]',
+        created_at integer not null
+    );
+    create index yd_audit_file_created on yd_audit_file (created_at);
+
+    create table yd_audit_alarm (
+        id integer primary key autoincrement,
+        guid text not null unique,
+        device_id text not null,
+        typ integer not null,
+        info text not null default '{}',
+        ip text not null default '',
+        conn_id integer not null default 0,
+        user_name text not null default '',
+        created_at integer not null
+    );
+    create index yd_audit_alarm_created on yd_audit_alarm (created_at);
+
+    -- What administrators did in the console and through the API.
+    create table yd_audit_console (
+        id integer primary key autoincrement,
+        guid text not null unique,
+        operator_id integer,
+        operator text not null default '',
+        typ integer not null,
+        iop integer not null,
+        target text not null default '',
+        info text not null default '{}',
+        ip text not null default '',
+        created_at integer not null
+    );
+    create index yd_audit_console_created on yd_audit_console (created_at);
+
+    -- Devices retry an audit post they are not sure arrived, with the same nonce.
+    create table yd_audit_nonce (
+        nonce text primary key not null,
+        created_at integer not null
+    ) without rowid;
+
+    create table yd_strategy (
+        id integer primary key autoincrement,
+        guid text not null unique,
+        name text not null unique collate nocase,
+        note text not null default '',
+        enabled integer not null default 1,
+        options text not null default '{}',
+        created_at integer not null,
+        updated_at integer not null
+    );
+    alter table yd_device add column strategy_id integer;
+    -- Options the server has set on the device, so that it can clear them again.
+    alter table yd_device add column strategy_keys text not null default '[]';
+    alter table yd_user add column strategy_id integer;
+    alter table yd_device_group add column strategy_id integer;
 "];
+
+/// The group every user is in until an administrator moves them. It cannot be deleted.
+pub(crate) const DEFAULT_GROUP_ID: i64 = 1;
 
 pub(crate) const STATUS_DISABLED: i64 = 0;
 pub(crate) const STATUS_NORMAL: i64 = 1;
@@ -136,10 +278,20 @@ pub(crate) struct User {
     pub(crate) is_admin: bool,
     pub(crate) status: i64,
     pub(crate) created_at: i64,
+    pub(crate) group_id: i64,
+    pub(crate) group_name: Option<String>,
+    pub(crate) control_role_id: Option<i64>,
+    pub(crate) control_role: Option<String>,
+    pub(crate) strategy_name: Option<String>,
 }
 
+const USER_GROUP_NAME: &str = "(select g.name from yd_user_group g where g.id = yd_user.group_id)";
+
 const USER_COLUMNS: &str = "id, guid, name, display_name, email, avatar, note, password_hash, \
-     is_admin, status, created_at";
+     is_admin, status, created_at, group_id, control_role_id, \
+     (select g.name from yd_user_group g where g.id = yd_user.group_id) as group_name, \
+     (select r.name from yd_control_role r where r.id = yd_user.control_role_id) as control_role, \
+     (select s.name from yd_strategy s where s.id = yd_user.strategy_id) as strategy_name";
 
 #[derive(Default)]
 pub(crate) struct NewUser<'a> {
@@ -150,6 +302,8 @@ pub(crate) struct NewUser<'a> {
     pub(crate) note: &'a str,
     pub(crate) password_hash: &'a str,
     pub(crate) is_admin: bool,
+    /// `None` puts the user in the default group.
+    pub(crate) group_id: Option<i64>,
 }
 
 #[derive(Default)]
@@ -161,6 +315,9 @@ pub(crate) struct UserPatch {
     pub(crate) is_admin: Option<bool>,
     pub(crate) status: Option<i64>,
     pub(crate) password_hash: Option<String>,
+    pub(crate) group_id: Option<i64>,
+    /// `Some(None)` takes the user's own control role away.
+    pub(crate) control_role_id: Option<Option<i64>>,
 }
 
 #[derive(Default)]
@@ -198,6 +355,7 @@ pub(crate) struct Device {
     pub(crate) peer_info: String,
     pub(crate) user_name: Option<String>,
     pub(crate) user_guid: Option<String>,
+    pub(crate) device_group_name: Option<String>,
     pub(crate) hostname: Option<String>,
     pub(crate) username: Option<String>,
     pub(crate) os: Option<String>,
@@ -207,13 +365,17 @@ pub(crate) struct Device {
     pub(crate) note: Option<String>,
     pub(crate) ip: Option<String>,
     pub(crate) last_online_at: Option<i64>,
+    pub(crate) strategy_name: Option<String>,
 }
 
 const DEVICE_SELECT: &str = "select lower(hex(p.guid)) as guid, p.id as id, p.status as status, \
      cast(p.created_at as text) as peer_created_at, p.info as peer_info, \
-     u.name as user_name, u.guid as user_guid, d.hostname as hostname, d.username as username, \
+     u.name as user_name, u.guid as user_guid, \
+     (select dg.name from yd_device_group dg where dg.id = d.device_group_id) as device_group_name, \
+     d.hostname as hostname, d.username as username, \
      d.os as os, d.cpu as cpu, d.memory as memory, d.version as version, d.note as note, \
-     d.ip as ip, d.last_online_at as last_online_at \
+     d.ip as ip, d.last_online_at as last_online_at, \
+     (select s.name from yd_strategy s where s.id = d.strategy_id) as strategy_name \
      from peer p left join yd_device d on d.id = p.id left join yd_user u on u.id = d.user_id";
 
 #[derive(Default)]
@@ -221,8 +383,14 @@ pub(crate) struct DeviceFilter {
     pub(crate) id: Option<String>,
     pub(crate) device_name: Option<String>,
     pub(crate) user_name: Option<String>,
+    pub(crate) device_username: Option<String>,
+    /// Name of the owner's user group.
+    pub(crate) group_name: Option<String>,
+    pub(crate) device_group_name: Option<String>,
     /// Restrict the listing to devices owned by this user.
     pub(crate) owner: Option<i64>,
+    /// Restrict the listing to devices this user may connect to.
+    pub(crate) reachable_by: Option<User>,
 }
 
 pub(crate) fn default_db_path() -> String {
@@ -337,6 +505,15 @@ impl Db {
             .map(|row| row.get::<String, _>(0)))
     }
 
+    pub(crate) async fn set_meta(&self, key: &str, value: &str) -> ResultType<()> {
+        sqlx::query("insert or replace into yd_meta (key, value) values (?, ?)")
+            .bind(key)
+            .bind(value)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     // ---------------------------------------------------------------- users
 
     pub(crate) async fn user_count(&self) -> ResultType<i64> {
@@ -360,7 +537,8 @@ impl Db {
         let ts = now() as i64;
         sqlx::query(
             "insert into yd_user (guid, name, display_name, email, avatar, note, password_hash, \
-             is_admin, status, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+             is_admin, status, group_id, created_at, updated_at) \
+             values (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)",
         )
         .bind(&guid)
         .bind(new.name)
@@ -370,6 +548,7 @@ impl Db {
         .bind(new.note)
         .bind(new.password_hash)
         .bind(new.is_admin)
+        .bind(new.group_id.unwrap_or(DEFAULT_GROUP_ID))
         .bind(ts)
         .bind(ts)
         .execute(&self.pool)
@@ -415,8 +594,10 @@ impl Db {
         &self,
         name: Option<&str>,
         email: Option<&str>,
+        group_name: Option<&str>,
         status: Option<i64>,
-        only: Option<i64>,
+        // Restricts the listing to the users this one may see.
+        viewer: Option<&User>,
         limit: i64,
         offset: i64,
     ) -> ResultType<(i64, Vec<User>)> {
@@ -428,11 +609,14 @@ impl Db {
         if let Some(email) = email {
             text_filter("email", email, &mut wheres, &mut binds);
         }
+        if let Some(group_name) = group_name {
+            text_filter(USER_GROUP_NAME, group_name, &mut wheres, &mut binds);
+        }
         if let Some(status) = status {
             wheres.push(format!("status = {status}"));
         }
-        if let Some(id) = only {
-            wheres.push(format!("id = {id}"));
+        if let Some(viewer) = viewer {
+            wheres.push(super::group_store::visible_users_sql(viewer));
         }
         let cond = where_clause(&wheres);
         let count_sql = format!("select count(*) from yd_user{cond}");
@@ -473,6 +657,14 @@ impl Db {
         if let Some(status) = patch.status {
             sets.push(format!("status = {status}"));
         }
+        if let Some(group_id) = patch.group_id {
+            sets.push(format!("group_id = {group_id}"));
+        }
+        match patch.control_role_id {
+            Some(Some(role)) => sets.push(format!("control_role_id = {role}")),
+            Some(None) => sets.push("control_role_id = null".to_owned()),
+            None => {}
+        }
         let sql = format!("update yd_user set {} where id = ?", sets.join(", "));
         let mut q = sqlx::query(&sql).bind(now() as i64);
         for t in &texts {
@@ -496,6 +688,7 @@ impl Db {
              (select id from yd_ab where owner_id = ? and personal = 1)",
             "delete from yd_ab where owner_id = ? and personal = 1",
             "delete from yd_ab_rule where user_id = ?",
+            "delete from yd_access_rule where src_kind = 2 and src_id = ?",
         ] {
             sqlx::query(sql).bind(id).execute(&mut tx).await?;
         }
@@ -737,6 +930,16 @@ impl Db {
         Ok(())
     }
 
+    /// Disabled devices stay registered but nobody can connect to them.
+    pub(crate) async fn set_peer_status(&self, id: &str, status: i64) -> ResultType<()> {
+        sqlx::query("update peer set status = ? where id = ?")
+            .bind(status)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     pub(crate) async fn set_device_text(
         &self,
         id: &str,
@@ -779,8 +982,30 @@ impl Db {
         if let Some(v) = &filter.user_name {
             text_filter("u.name", v, &mut wheres, &mut binds);
         }
+        if let Some(v) = &filter.device_username {
+            text_filter("d.username", v, &mut wheres, &mut binds);
+        }
+        if let Some(v) = &filter.group_name {
+            text_filter(
+                "(select g.name from yd_user_group g where g.id = u.group_id)",
+                v,
+                &mut wheres,
+                &mut binds,
+            );
+        }
+        if let Some(v) = &filter.device_group_name {
+            text_filter(
+                "(select dg.name from yd_device_group dg where dg.id = d.device_group_id)",
+                v,
+                &mut wheres,
+                &mut binds,
+            );
+        }
         if let Some(owner) = filter.owner {
             wheres.push(format!("d.user_id = {owner}"));
+        }
+        if let Some(user) = &filter.reachable_by {
+            wheres.push(super::group_store::reach_sql(user, "d", "u"));
         }
         let cond = where_clause(&wheres);
         let count_sql = format!(

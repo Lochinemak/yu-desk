@@ -45,14 +45,22 @@ pub(crate) struct AbPeer {
     pub(crate) dev_hostname: Option<String>,
     pub(crate) dev_username: Option<String>,
     pub(crate) dev_os: Option<String>,
-    pub(crate) dev_owner: Option<i64>,
+    /// Whether whoever asked may see what the device reported.
+    pub(crate) dev_visible: bool,
 }
 
-const AB_PEER_SELECT: &str = "select p.id as id, p.alias as alias, p.hash as hash, \
-     p.password as password, p.username as username, p.hostname as hostname, \
-     p.platform as platform, p.note as note, p.tags as tags, d.hostname as dev_hostname, \
-     d.username as dev_username, d.os as dev_os, d.user_id as dev_owner \
-     from yd_ab_peer p left join yd_device d on d.id = p.id";
+/// `visible` is the condition under which the asking user may see the device, over `d`
+/// (the device) and `o` (its owner).
+fn ab_peer_select(visible: &str) -> String {
+    format!(
+        "select p.id as id, p.alias as alias, p.hash as hash, \
+         p.password as password, p.username as username, p.hostname as hostname, \
+         p.platform as platform, p.note as note, p.tags as tags, d.hostname as dev_hostname, \
+         d.username as dev_username, d.os as dev_os, {visible} as dev_visible \
+         from yd_ab_peer p left join yd_device d on d.id = p.id \
+         left join yd_user o on o.id = d.user_id"
+    )
+}
 
 /// Fields of an entry; `None` leaves the stored value alone.
 #[derive(Default, Clone)]
@@ -102,10 +110,13 @@ pub(crate) struct AbRule {
     pub(crate) ab_id: i64,
     pub(crate) rule: i64,
     pub(crate) user_name: Option<String>,
+    pub(crate) group_name: Option<String>,
 }
 
 const AB_RULE_SELECT: &str = "select r.guid as guid, r.ab_id as ab_id, \
-     r.rule as rule, u.name as user_name from yd_ab_rule r left join yd_user u on u.id = r.user_id";
+     r.rule as rule, u.name as user_name, \
+     (select g.name from yd_user_group g where g.id = r.group_id) as group_name \
+     from yd_ab_rule r left join yd_user u on u.id = r.user_id";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Added {
@@ -232,14 +243,16 @@ impl Db {
     }
 
     /// What the sharing rules of the address book give this user: a rule naming them wins
-    /// over the one for everybody.
-    pub(crate) async fn ab_shared_rule(&self, ab_id: i64, user_id: i64) -> ResultType<i64> {
+    /// over one for their user group, and that over the one for everybody.
+    pub(crate) async fn ab_shared_rule(&self, ab_id: i64, user: &User) -> ResultType<i64> {
         Ok(sqlx::query(
-            "select rule from yd_ab_rule where ab_id = ? and (user_id = ? or user_id is null) \
-             order by user_id is null limit 1",
+            "select rule from yd_ab_rule where ab_id = ? and (user_id = ? or group_id = ? \
+             or (user_id is null and group_id is null)) \
+             order by user_id is null, group_id is null limit 1",
         )
         .bind(ab_id)
-        .bind(user_id)
+        .bind(user.id)
+        .bind(user.group_id)
         .fetch_optional(&self.pool)
         .await?
         .map(|row| row.get::<i64, _>(0))
@@ -255,13 +268,16 @@ impl Db {
         offset: i64,
     ) -> ResultType<(i64, Vec<(Ab, i64)>)> {
         let uid = user.id;
+        let gid = user.group_id;
         let all = user.is_admin as i64;
         let inner = format!(
             "select a.id as id, a.guid as guid, a.owner_id as owner_id, a.personal as personal, \
              a.name as name, a.note as note, a.info as info, u.name as owner_name, \
              case when {all} = 1 or a.owner_id = {uid} then {RULE_FULL} else coalesce( \
              (select r.rule from yd_ab_rule r where r.ab_id = a.id and r.user_id = {uid}), \
-             (select r.rule from yd_ab_rule r where r.ab_id = a.id and r.user_id is null), \
+             (select r.rule from yd_ab_rule r where r.ab_id = a.id and r.group_id = {gid}), \
+             (select r.rule from yd_ab_rule r where r.ab_id = a.id and r.user_id is null \
+             and r.group_id is null), \
              {RULE_NONE}) end as rule \
              from yd_ab a left join yd_user u on u.id = a.owner_id where a.personal = 0"
         );
@@ -397,6 +413,7 @@ impl Db {
     pub(crate) async fn list_ab_peers(
         &self,
         ab_id: i64,
+        viewer: &User,
         id: Option<&str>,
         alias: Option<&str>,
         limit: i64,
@@ -417,7 +434,15 @@ impl Db {
             q = q.bind(b.as_str());
         }
         let total = q.fetch_one(&self.pool).await?.get::<i64, _>(0);
-        let sql = format!("{AB_PEER_SELECT}{cond} order by p.created_at, p.id limit ? offset ?");
+        let visible = if viewer.is_admin {
+            "(d.id is not null)".to_owned()
+        } else {
+            super::group_store::reach_sql(viewer, "d", "o")
+        };
+        let sql = format!(
+            "{}{cond} order by p.created_at, p.id limit ? offset ?",
+            ab_peer_select(&visible)
+        );
         let mut q = sqlx::query_as::<_, AbPeer>(&sql);
         for b in &binds {
             q = q.bind(b.as_str());
@@ -706,22 +731,24 @@ impl Db {
             .await?)
     }
 
-    /// Adds a rule for one user, or for everybody when `user_id` is `None`. Returns `None`
-    /// when that target has a rule already.
+    /// Adds a rule for one user, for one user group, or for everybody when both are
+    /// `None`. Returns `None` when that target has a rule already.
     pub(crate) async fn add_ab_rule(
         &self,
         ab_id: i64,
         user_id: Option<i64>,
+        group_id: Option<i64>,
         rule: i64,
     ) -> ResultType<Option<AbRule>> {
         let guid = uuid::Uuid::new_v4().to_string();
         let res = sqlx::query(
-            "insert or ignore into yd_ab_rule (guid, ab_id, user_id, rule, created_at) \
-             values (?, ?, ?, ?, ?)",
+            "insert or ignore into yd_ab_rule (guid, ab_id, user_id, group_id, rule, created_at) \
+             values (?, ?, ?, ?, ?, ?)",
         )
         .bind(&guid)
         .bind(ab_id)
         .bind(user_id)
+        .bind(group_id)
         .bind(rule)
         .bind(now() as i64)
         .execute(&self.pool)

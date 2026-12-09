@@ -478,3 +478,82 @@ input[type='color'] {
   height: 30px;
   padding: 2px;
 }
+
+/* Access control */
+
+.panel-box {
+  margin-bottom: 24px;
+  padding: 14px 16px 2px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.panel-box p {
+  margin: 0 0 12px;
+}
+
+.toolbar.spaced {
+  margin-top: 28px;
+}
+
+.badge.off {
+  margin-left: 6px;
+  color: var(--danger);
+}
+
+td.wrap {
+  white-space: normal;
+  min-width: 160px;
+}
+
+.grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 12px;
+}
+
+/* Audit log and strategies */
+
+.subtabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.filters {
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.filters input:not([type='checkbox']) {
+  width: 180px;
+}
+
+.pager {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.retention {
+  margin-top: 24px;
+}
+
+input.narrow {
+  width: 90px;
+  margin: 0 6px;
+}
+
+.small {
+  font-size: 12px;
+}
+
+.option-row {
+  display: grid;
+  grid-template-columns: 1.3fr 1fr auto;
+  gap: 8px;
+  margin-bottom: 6px;
+}

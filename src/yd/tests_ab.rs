@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 
 impl Harness {
     /// Creates a user and signs them in.
-    async fn user(&self, admin: &str, name: &str) -> String {
+    pub(super) async fn user(&self, admin: &str, name: &str) -> String {
         let password = format!("{name}-password");
         let (_, res) = self
             .json(
@@ -23,13 +23,19 @@ impl Harness {
     }
 
     /// An action of the client: success is 200 with nothing in the body.
-    async fn act(&self, method: Method, path: &str, token: &str, body: Value) {
+    pub(super) async fn act(&self, method: Method, path: &str, token: &str, body: Value) {
         let (status, text) = self.send(method, path, token, Some(body)).await;
         assert_eq!((status, text.as_str()), (200, ""), "{path}");
     }
 
     /// The same action when it has to be refused; returns the reason.
-    async fn refused(&self, method: Method, path: &str, token: &str, body: Value) -> String {
+    pub(super) async fn refused(
+        &self,
+        method: Method,
+        path: &str,
+        token: &str,
+        body: Value,
+    ) -> String {
         let (status, res) = self.json(method, path, token, Some(body)).await;
         assert_eq!(status, 200, "{path}: {res}");
         res["error"]
@@ -38,14 +44,14 @@ impl Harness {
             .to_owned()
     }
 
-    async fn personal_guid(&self, token: &str) -> String {
+    pub(super) async fn personal_guid(&self, token: &str) -> String {
         // The client reads with POST and no body.
         let (status, res) = self.json(Method::POST, "/api/ab/personal", token, None).await;
         assert_eq!(status, 200, "{res}");
         res["guid"].as_str().unwrap().to_owned()
     }
 
-    async fn ab_peers(&self, token: &str, guid: &str) -> Value {
+    pub(super) async fn ab_peers(&self, token: &str, guid: &str) -> Value {
         let path = format!("/api/ab/peers?current=1&pageSize=100&ab={guid}");
         let (status, res) = self.json(Method::POST, &path, token, None).await;
         assert_eq!(status, 200, "{res}");
@@ -60,7 +66,7 @@ impl Harness {
         res
     }
 
-    async fn shared(&self, token: &str) -> Value {
+    pub(super) async fn shared(&self, token: &str) -> Value {
         let (status, res) = self
             .json(
                 Method::POST,
@@ -74,7 +80,7 @@ impl Harness {
     }
 }
 
-fn peer<'a>(list: &'a Value, id: &str) -> &'a Value {
+pub(super) fn peer<'a>(list: &'a Value, id: &str) -> &'a Value {
     list["data"]
         .as_array()
         .unwrap()
@@ -369,7 +375,7 @@ async fn shared_address_books() {
         (json!({ "guid": guid, "user": "carol", "rule": 3 }), "already"),
         (json!({ "guid": guid, "user": "bob", "rule": 1 }), "owner"),
         (json!({ "guid": guid, "user": "nobody", "rule": 1 }), "not found"),
-        (json!({ "guid": guid, "group": "Default", "rule": 1 }), "groups"),
+        (json!({ "guid": guid, "group": "No such group", "rule": 1 }), "group not found"),
         (json!({ "guid": guid, "rule": 4 }), "permission"),
     ] {
         let err = h.refused(Method::POST, "/api/ab/rule", &bob, body).await;
@@ -565,7 +571,8 @@ async fn group_tab() {
     assert_eq!(res["total"], 2);
     let users = "/api/users?current=1&pageSize=100&accessible=&status=1";
     let (_, res) = h.json(Method::GET, users, &bob, None).await;
-    assert_eq!((&res["total"], &res["data"][0]["name"]), (&json!(1), &json!("bob")));
+    // Both are in the default group.
+    assert_eq!((&res["total"], &res["data"][1]["name"]), (&json!(2), &json!("bob")));
     let (_, res) = h.json(Method::GET, users, &admin, None).await;
     assert_eq!(res["total"], 2);
     let (status, res) = h

@@ -1,0 +1,600 @@
+//! Starts the real hbbs binary and talks to it the way a client does: register over UDP,
+//! change the id over TCP, report in over HTTP, encrypt the TCP connection, and reach the
+//! API through it.
+
+use hbb_common::{
+    config::Config,
+    protobuf::Message as _,
+    rendezvous_proto::{register_pk_response::Result as RkResult, *},
+    tcp::FramedStream,
+    tokio,
+    udp::FramedSocket,
+};
+use sodiumoxide::crypto::{box_, secretbox, sign};
+use std::{
+    net::{SocketAddr, TcpListener, UdpSocket},
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+
+struct Server {
+    child: Child,
+    port: u16,
+    dir: tempfile::TempDir,
+}
+
+const ADMIN_PASSWORD: &str = "wire-test-password";
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.child.kill().ok();
+        self.child.wait().ok();
+    }
+}
+
+/// hbbs takes the two ports below its own and the one two above, so all must be free.
+/// Candidates are taken from below the range the system hands out to outgoing connections,
+/// so that nothing else is likely to grab one between this check and hbbs binding it.
+fn free_base_port(attempt: u32) -> Option<u16> {
+    let seed = std::process::id()
+        .wrapping_mul(2_654_435_761)
+        .wrapping_add(attempt.wrapping_mul(7919));
+    let port = 10_000 + (seed % 20_000) as u16;
+    let tcp_free = [port - 2, port - 1, port, port + 2]
+        .iter()
+        .all(|p| TcpListener::bind(("0.0.0.0", *p)).is_ok());
+    (tcp_free && UdpSocket::bind(("0.0.0.0", port)).is_ok()).then_some(port)
+}
+
+async fn try_start(port: u16) -> Option<Server> {
+    let dir = tempfile::tempdir().unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_hbbs"))
+        .current_dir(dir.path())
+        .args(["-p", &port.to_string()])
+        .env("ADMIN_PASSWORD", ADMIN_PASSWORD)
+        .env_remove("DB_URL")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut server = Server {
+        child,
+        port,
+        dir,
+    };
+    let started = Instant::now();
+    let api = format!("http://127.0.0.1:{}/api/login-options", port - 2);
+    while started.elapsed() < Duration::from_secs(30) {
+        if let Ok(resp) = reqwest::get(&api).await {
+            if resp.status().is_success() {
+                return Some(server);
+            }
+        }
+        // It exits at once if one of its ports was taken after all.
+        if let Ok(Some(_)) = server.child.try_wait() {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    None
+}
+
+async fn start_server() -> Server {
+    for attempt in 0..20 {
+        let Some(port) = free_base_port(attempt) else {
+            continue;
+        };
+        if let Some(server) = try_start(port).await {
+            return server;
+        }
+    }
+    panic!("hbbs did not start");
+}
+
+fn register_pk(id: &str, old_id: &str, uuid: &[u8], pk: &[u8]) -> RendezvousMessage {
+    let mut msg = RendezvousMessage::new();
+    msg.set_register_pk(RegisterPk {
+        id: id.to_owned(),
+        old_id: old_id.to_owned(),
+        uuid: uuid.to_vec().into(),
+        pk: pk.to_vec().into(),
+        ..Default::default()
+    });
+    msg
+}
+
+async fn udp_register(addr: SocketAddr, id: &str, uuid: &[u8]) -> RkResult {
+    let mut socket = FramedSocket::new(Config::get_any_listen_addr(true))
+        .await
+        .unwrap();
+    socket
+        .send(&register_pk(id, "", uuid, b"a-public-key"), addr)
+        .await
+        .unwrap();
+    let reply = tokio::time::timeout(Duration::from_secs(5), socket.next())
+        .await
+        .expect("no reply to RegisterPk");
+    let (bytes, _) = reply.unwrap().unwrap();
+    let msg = RendezvousMessage::parse_from_bytes(&bytes).unwrap();
+    match msg.union {
+        Some(rendezvous_message::Union::RegisterPkResponse(r)) => r.result.enum_value().unwrap(),
+        other => panic!("unexpected reply {other:?}"),
+    }
+}
+
+/// The next message that is not the server's offer to encrypt, which clients that do not
+/// take it up skip in the same way.
+async fn next_message(stream: &mut FramedStream) -> Option<RendezvousMessage> {
+    for _ in 0..2 {
+        let bytes = stream.next_timeout(5000).await?.ok()?;
+        let msg = RendezvousMessage::parse_from_bytes(&bytes).ok()?;
+        if !matches!(msg.union, Some(rendezvous_message::Union::KeyExchange(_))) {
+            return Some(msg);
+        }
+    }
+    None
+}
+
+/// The key clients are configured with, as hbbs wrote it next to its database.
+fn server_key(server: &Server) -> sign::PublicKey {
+    let text = std::fs::read_to_string(server.dir.path().join("id_ed25519.pub")).unwrap();
+    sign::PublicKey::from_slice(&base64::decode(text.trim()).unwrap()).unwrap()
+}
+
+/// What a signed-in client does before it sends anything: waits for the server's offer,
+/// checks that it is signed with the configured key, and answers with a sealed session key.
+async fn connect_encrypted(addr: SocketAddr, server_pk: &sign::PublicKey) -> FramedStream {
+    let mut stream = FramedStream::new(addr, None, 5000).await.unwrap();
+    let bytes = stream
+        .next_timeout(5000)
+        .await
+        .expect("the server did not offer a key exchange")
+        .unwrap();
+    let msg = RendezvousMessage::parse_from_bytes(&bytes).unwrap();
+    let Some(rendezvous_message::Union::KeyExchange(ex)) = msg.union else {
+        panic!("the first message is not a key exchange");
+    };
+    assert_eq!(ex.keys.len(), 1);
+    let their_pk = sign::verify(&ex.keys[0], server_pk).expect("not signed by the server key");
+    let their_pk = box_::PublicKey::from_slice(&their_pk).unwrap();
+    let (our_pk, our_sk) = box_::gen_keypair();
+    let key = secretbox::gen_key();
+    let nonce = box_::Nonce([0u8; box_::NONCEBYTES]);
+    let sealed = box_::seal(&key.0, &nonce, &their_pk, &our_sk);
+    let mut answer = RendezvousMessage::new();
+    answer.set_key_exchange(KeyExchange {
+        keys: vec![our_pk.0.to_vec().into(), sealed.into()],
+        ..Default::default()
+    });
+    stream.send(&answer).await.unwrap();
+    stream.set_key(key);
+    stream
+}
+
+async fn tunnel(
+    stream: &mut FramedStream,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> Option<HttpProxyResponse> {
+    let mut msg = RendezvousMessage::new();
+    msg.set_http_proxy_request(HttpProxyRequest {
+        method: method.to_owned(),
+        path: path.to_owned(),
+        headers: headers
+            .iter()
+            .map(|(name, value)| HeaderEntry {
+                name: name.to_string(),
+                value: value.to_string(),
+                ..Default::default()
+            })
+            .collect(),
+        body: body.as_bytes().to_vec().into(),
+        ..Default::default()
+    });
+    stream.send(&msg).await.unwrap();
+    match next_message(stream).await?.union {
+        Some(rendezvous_message::Union::HttpProxyResponse(resp)) => Some(resp),
+        other => panic!("unexpected reply {other:?}"),
+    }
+}
+
+/// What the desktop client does when the user types a new id.
+async fn tcp_change_id(addr: SocketAddr, old_id: &str, new_id: &str, uuid: &[u8]) -> RkResult {
+    let mut stream = FramedStream::new(addr, None, 5000).await.unwrap();
+    stream
+        .send(&register_pk(new_id, old_id, uuid, b""))
+        .await
+        .unwrap();
+    let msg = next_message(&mut stream)
+        .await
+        .expect("no reply to the id change");
+    match msg.union {
+        Some(rendezvous_message::Union::RegisterPkResponse(r)) => r.result.enum_value().unwrap(),
+        other => panic!("unexpected reply {other:?}"),
+    }
+}
+
+async fn sysinfo(server: &Server, id: &str, uuid: &[u8]) -> String {
+    reqwest::Client::new()
+        .post(format!("http://127.0.0.1:{}/api/sysinfo", server.port - 2))
+        .json(&serde_json::json!({
+            "id": id, "uuid": base64::encode(uuid), "hostname": "wire-test",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn register_then_change_id() {
+    let server = start_server().await;
+    let addr: SocketAddr = format!("127.0.0.1:{}", server.port).parse().unwrap();
+    let uuid = b"wire-test-machine-uid";
+
+    assert_eq!(udp_register(addr, "123456789", uuid).await, RkResult::OK);
+    assert_eq!(sysinfo(&server, "123456789", uuid).await, "SYSINFO_UPDATED");
+
+    // A TCP registration that is not an id change stays unsupported, as before.
+    assert_eq!(
+        tcp_change_id(addr, "", "123456789", uuid).await,
+        RkResult::NOT_SUPPORT
+    );
+    assert_eq!(
+        tcp_change_id(addr, "123456789", "bad id", uuid).await,
+        RkResult::INVALID_ID_FORMAT
+    );
+    assert_eq!(
+        tcp_change_id(addr, "123456789", "my-laptop", b"someone-else").await,
+        RkResult::UUID_MISMATCH
+    );
+    assert_eq!(
+        tcp_change_id(addr, "123456789", "my-laptop", uuid).await,
+        RkResult::OK
+    );
+
+    // The old id is free again and the device is known under the new one.
+    assert_eq!(sysinfo(&server, "123456789", uuid).await, "ID_NOT_FOUND");
+    assert_eq!(sysinfo(&server, "my-laptop", uuid).await, "SYSINFO_UPDATED");
+    // Registering again under the new id, as the client does next, is accepted.
+    assert_eq!(udp_register(addr, "my-laptop", uuid).await, RkResult::OK);
+    // Another machine cannot take the name now.
+    assert_eq!(udp_register(addr, "987654321", b"second-machine").await, RkResult::OK);
+    assert_eq!(
+        tcp_change_id(addr, "987654321", "My-Laptop", b"second-machine").await,
+        RkResult::ID_EXISTS
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn encrypted_connection_and_api_tunnel() {
+    let server = start_server().await;
+    let addr: SocketAddr = format!("127.0.0.1:{}", server.port).parse().unwrap();
+    let server_pk = server_key(&server);
+
+    // Once the exchange is done, requests and replies travel sealed.
+    let mut stream = connect_encrypted(addr, &server_pk).await;
+    let mut msg = RendezvousMessage::new();
+    msg.set_test_nat_request(TestNatRequest::default());
+    stream.send(&msg).await.unwrap();
+    let reply = next_message(&mut stream).await.expect("no sealed reply");
+    assert!(matches!(
+        reply.union,
+        Some(rendezvous_message::Union::TestNatResponse(_))
+    ));
+
+    // The API through the same kind of connection, for networks that block its own port.
+    let mut stream = connect_encrypted(addr, &server_pk).await;
+    let resp = tunnel(&mut stream, "GET", "/api/login-options", &[], "")
+        .await
+        .unwrap();
+    assert_eq!((resp.status, &resp.body[..]), (200, &b"[]"[..]));
+    assert_eq!(resp.headers[0].name, "content-type");
+    let login = serde_json::json!({
+        "username": "admin", "password": ADMIN_PASSWORD, "type": "account",
+    });
+    let resp = tunnel(&mut stream, "POST", "/api/login", &[], &login.to_string())
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&resp.body).unwrap();
+    let token = body["access_token"].as_str().expect("signed in").to_owned();
+    let resp = tunnel(
+        &mut stream,
+        "POST",
+        "/api/currentUser",
+        &[("Authorization", &format!("Bearer {token}"))],
+        "{}",
+    )
+    .await
+    .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&resp.body).unwrap();
+    assert_eq!((resp.status, &body["name"]), (200, &serde_json::json!("admin")));
+    let resp = tunnel(&mut stream, "POST", "/api/currentUser", &[], "{}")
+        .await
+        .unwrap();
+    assert_eq!(resp.status, 401);
+    // Nothing but the API, and nothing the API does not serve.
+    let resp = tunnel(&mut stream, "GET", "/index.html", &[], "").await.unwrap();
+    assert!(!resp.error.is_empty());
+    let resp = tunnel(&mut stream, "GET", "/api/no-such-thing", &[], "")
+        .await
+        .unwrap();
+    assert_eq!(resp.status, 404);
+
+    // A login must not cross the network in the clear: without the exchange there is no
+    // tunnel, only a closed connection.
+    let mut plain = FramedStream::new(addr, None, 5000).await.unwrap();
+    assert!(tunnel(&mut plain, "GET", "/api/login-options", &[], "")
+        .await
+        .is_none());
+
+    // A frame sealed with the wrong key ends the connection instead of being acted on.
+    let mut stream = connect_encrypted(addr, &server_pk).await;
+    stream.set_key(secretbox::gen_key());
+    let mut msg = RendezvousMessage::new();
+    msg.set_test_nat_request(TestNatRequest::default());
+    stream.send(&msg).await.unwrap();
+    assert!(stream.next_timeout(5000).await.is_none());
+}
+
+/// A device as hbbs sees one: registered over UDP, and reachable on that socket for what
+/// the server passes on to it.
+async fn udp_device(addr: SocketAddr, id: &str, uuid: &[u8]) -> FramedSocket {
+    let mut socket = FramedSocket::new(Config::get_any_listen_addr(true))
+        .await
+        .unwrap();
+    socket
+        .send(&register_pk(id, "", uuid, b"a-public-key"), addr)
+        .await
+        .unwrap();
+    let mut msg = RendezvousMessage::new();
+    msg.set_register_peer(RegisterPeer {
+        id: id.to_owned(),
+        ..Default::default()
+    });
+    socket.send(&msg, addr).await.unwrap();
+    socket
+}
+
+/// The next thing the server passes on to the device, skipping its replies to the
+/// registration.
+async fn passed_on(device: &mut FramedSocket) -> Option<rendezvous_message::Union> {
+    use rendezvous_message::Union::*;
+    for _ in 0..6 {
+        let reply = tokio::time::timeout(Duration::from_secs(3), device.next())
+            .await
+            .ok()?;
+        let (bytes, _) = reply?.ok()?;
+        match RendezvousMessage::parse_from_bytes(&bytes).ok()?.union {
+            Some(RegisterPkResponse(_)) | Some(RegisterPeerResponse(_)) => continue,
+            other => return other,
+        }
+    }
+    None
+}
+
+struct Api {
+    base: String,
+    http: reqwest::Client,
+}
+
+impl Api {
+    async fn call(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        token: &str,
+        body: serde_json::Value,
+    ) -> serde_json::Value {
+        let resp = self
+            .http
+            .request(method, format!("{}{path}", self.base))
+            .bearer_auth(token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let text = resp.text().await.unwrap();
+        let value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+        assert!(value.get("error").is_none(), "{path}: {value}");
+        value
+    }
+
+    async fn login(&self, name: &str, password: &str) -> String {
+        let body = serde_json::json!({ "username": name, "password": password });
+        let res = self.call(reqwest::Method::POST, "/api/login", "", body).await;
+        res["access_token"].as_str().unwrap().to_owned()
+    }
+}
+
+fn punch_request(id: &str, token: &str, key: &str) -> RendezvousMessage {
+    let mut msg = RendezvousMessage::new();
+    msg.set_punch_hole_request(PunchHoleRequest {
+        id: id.to_owned(),
+        token: token.to_owned(),
+        licence_key: key.to_owned(),
+        nat_type: NatType::ASYMMETRIC.into(),
+        version: "1.4.6".to_owned(),
+        ..Default::default()
+    });
+    msg
+}
+
+fn relay_request(id: &str, token: &str, key: &str) -> RendezvousMessage {
+    let mut msg = RendezvousMessage::new();
+    msg.set_request_relay(RequestRelay {
+        id: id.to_owned(),
+        token: token.to_owned(),
+        licence_key: key.to_owned(),
+        uuid: "0b0d7a43-5d9c-4a38-9d0e-5b0c33b0f4a1".to_owned(),
+        relay_server: "127.0.0.1".to_owned(),
+        secure: true,
+        // Only the server may say what the controlling side is allowed to do.
+        control_permissions: Some(ControlPermissions {
+            permissions: 2,
+            ..Default::default()
+        })
+        .into(),
+        ..Default::default()
+    });
+    msg
+}
+
+/// Sends the request as somebody signed in with `token` does, or as somebody who is not
+/// when it is empty, and returns the reason if the server refuses there and then.
+async fn ask(
+    addr: SocketAddr,
+    server_pk: &sign::PublicKey,
+    token: &str,
+    request: RendezvousMessage,
+) -> Option<String> {
+    let mut stream = if token.is_empty() {
+        FramedStream::new(addr, None, 5000).await.unwrap()
+    } else {
+        connect_encrypted(addr, server_pk).await
+    };
+    stream.send(&request).await.unwrap();
+    for _ in 0..2 {
+        let bytes = stream.next_timeout(1500).await?.ok()?;
+        match RendezvousMessage::parse_from_bytes(&bytes).ok()?.union {
+            Some(rendezvous_message::Union::KeyExchange(_)) => continue,
+            Some(rendezvous_message::Union::PunchHoleResponse(r)) => {
+                // Refusals for other reasons carry a code instead of words.
+                if r.other_failure.is_empty() {
+                    return Some(format!("{:?}", r.failure));
+                }
+                return Some(r.other_failure);
+            }
+            Some(rendezvous_message::Union::RelayResponse(r)) => return Some(r.refuse_reason),
+            other => panic!("unexpected reply {other:?}"),
+        }
+    }
+    None
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_those_allowed_are_put_through() {
+    use reqwest::Method;
+    use serde_json::json;
+
+    let server = start_server().await;
+    let addr: SocketAddr = format!("127.0.0.1:{}", server.port).parse().unwrap();
+    let server_pk = server_key(&server);
+    // The key every client of this server is configured with, sent along as it sends it.
+    let key = base64::encode(server_pk.0);
+    let key = key.as_str();
+    let api = Api {
+        base: format!("http://127.0.0.1:{}", server.port - 2),
+        http: reqwest::Client::new(),
+    };
+    let id = "200000001";
+    let mut device = udp_device(addr, id, b"wire-test-device").await;
+    assert!(passed_on(&mut device).await.is_none());
+
+    let admin = api.login("admin", ADMIN_PASSWORD).await;
+    for (name, group) in [("bob", "Default"), ("carol", "Family")] {
+        if group != "Default" {
+            api.call(Method::POST, "/api/user-groups", &admin, json!({ "name": group }))
+                .await;
+        }
+        api.call(
+            Method::POST,
+            "/api/users",
+            &admin,
+            json!({ "name": name, "password": "wire-user-password", "group_name": group }),
+        )
+        .await;
+    }
+    let bob = api.login("bob", "wire-user-password").await;
+
+    // A device nobody owns: anybody is put through, as on a server without accounts.
+    // Controller and device share an address here, so the server asks the device for its
+    // local addresses instead of having it punch a hole.
+    assert_eq!(ask(addr, &server_pk, "", punch_request(id, "", key)).await, None);
+    match passed_on(&mut device).await {
+        Some(rendezvous_message::Union::FetchLocalAddr(m)) => {
+            assert!(m.control_permissions.is_none());
+            // Nobody signed in: no account for the device to name in its audit records.
+            assert!(m.controlled_context.is_none());
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+
+    // Once it is carol's, it takes a login that her group lets in.
+    let devices = api
+        .call(Method::GET, &format!("/api/devices?id={id}"), &admin, json!({}))
+        .await;
+    let guid = devices["data"][0]["guid"].as_str().unwrap().to_owned();
+    api.call(
+        Method::POST,
+        &format!("/api/devices/{guid}/assign"),
+        &admin,
+        json!({ "type": "user_name", "value": "carol" }),
+    )
+    .await;
+    for request in [punch_request, relay_request] {
+        let reason = ask(addr, &server_pk, "", request(id, "", key)).await.unwrap();
+        assert!(reason.contains("log in"), "{reason}");
+        let reason = ask(addr, &server_pk, &bob, request(id, &bob, key)).await.unwrap();
+        assert!(reason.contains("not allowed"), "{reason}");
+    }
+    assert!(passed_on(&mut device).await.is_none());
+
+    // A rule lets bob in, and his group's control role travels with the connection.
+    api.call(
+        Method::POST,
+        "/api/control-roles",
+        &admin,
+        json!({ "name": "View only", "permissions": { "keyboard": false } }),
+    )
+    .await;
+    let groups = api.call(Method::GET, "/api/user-groups", &admin, json!({})).await;
+    let guid_of = |name: &str| {
+        let group = groups["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["name"] == name)
+            .unwrap();
+        group["guid"].as_str().unwrap().to_owned()
+    };
+    api.call(
+        Method::PATCH,
+        &format!("/api/user-groups/{}", guid_of("Default")),
+        &admin,
+        json!({ "control_role": "View only" }),
+    )
+    .await;
+    api.call(
+        Method::PATCH,
+        &format!("/api/user-groups/{}", guid_of("Family")),
+        &admin,
+        json!({ "allowed_incomings": [{ "type": 2, "name": "bob" }] }),
+    )
+    .await;
+
+    assert_eq!(ask(addr, &server_pk, &bob, punch_request(id, &bob, key)).await, None);
+    match passed_on(&mut device).await {
+        Some(rendezvous_message::Union::FetchLocalAddr(m)) => {
+            assert_eq!(m.control_permissions.as_ref().map(|x| x.permissions), Some(1));
+            let audit_ref = m.controlled_context.as_ref().map(|x| x.conn_audit_ref.clone());
+            assert_eq!(audit_ref.map(|x| x.len()), Some(36));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert_eq!(ask(addr, &server_pk, &bob, relay_request(id, &bob, key)).await, None);
+    match passed_on(&mut device).await {
+        Some(rendezvous_message::Union::RequestRelay(m)) => {
+            // The login stays with the server, and so does the last word on permissions.
+            assert_eq!(m.token, "");
+            assert_eq!(m.control_permissions.as_ref().map(|x| x.permissions), Some(1));
+            assert_eq!(m.uuid, "0b0d7a43-5d9c-4a38-9d0e-5b0c33b0f4a1");
+            assert!(m.controlled_context.is_some());
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+}

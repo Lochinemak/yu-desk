@@ -11,6 +11,9 @@ export interface User {
   status: number
   is_admin: boolean
   has_password: boolean
+  group_name: string
+  control_role: string
+  strategy_name: string
 }
 
 export interface Device {
@@ -23,6 +26,10 @@ export interface Device {
   version: string
   ip: string
   note: string
+  /** 0 when an administrator disabled the device. */
+  status: number
+  device_group_name: string
+  strategy_name: string
   is_online: boolean
   last_online: string
 }
@@ -56,9 +63,63 @@ export interface AbTag {
 
 export interface AbRule {
   guid: string
-  /** `null` when the rule is for everybody. */
+  /** With neither a user nor a group the rule is for everybody. */
   user: string | null
+  group: string | null
   rule: number
+}
+
+/** One end of an access rule: `type` 0 is a user group, 1 a device group, 2 a user. */
+export interface RuleEnd {
+  type: number
+  name: string
+}
+
+export interface UserGroup {
+  guid: string
+  name: string
+  note: string
+  user_count: number
+  is_default: boolean
+  control_role: string
+  /** Who may connect to the devices of this group's users. */
+  allowed_incomings: RuleEnd[]
+  /** Where this group's users may connect to. */
+  allowed_outgoings: RuleEnd[]
+}
+
+export interface DeviceGroup {
+  guid: string
+  name: string
+  note: string
+  device_count: number
+  allowed_incomings: RuleEnd[]
+}
+
+export interface ControlRole {
+  guid: string
+  name: string
+  note: string
+  /** `true` allows, `false` forbids, absent leaves it to the device's own settings. */
+  permissions: Record<string, boolean>
+}
+
+export interface Strategy {
+  guid: string
+  name: string
+  note: string
+  enabled: boolean
+  is_default: boolean
+  options: Record<string, string>
+  /** Device ids, user names and device group names it is assigned to. */
+  devices: string[]
+  users: string[]
+  device_groups: string[]
+}
+
+export interface AccessSettings {
+  require_login: boolean
+  admin_only_unassigned: boolean
 }
 
 export interface Page<T> {

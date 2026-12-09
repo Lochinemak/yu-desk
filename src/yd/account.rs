@@ -71,6 +71,15 @@ impl Yd {
         if verified {
             self.db.assign_device(device_id, Some(user.id)).await?;
         }
+        super::audit::console(
+            self,
+            user,
+            ip,
+            super::audit::Op::Login,
+            if verified { device_id } else { "" },
+            json!({ "type": auth_type }),
+        )
+        .await;
         log::info!(
             "User {} signed in ({auth_type}) from {ip}, device {}",
             user.name,

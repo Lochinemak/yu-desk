@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { api, listAll, type Device, type User } from './api'
+import { api, listAll, type Device, type DeviceGroup, type User } from './api'
 import { errorText, t } from './i18n'
 import { Field, FormDialog } from './ui'
 import { useLoader } from './useLoader'
@@ -27,6 +27,16 @@ export function Devices(props: { me: User }) {
     if (!confirm(t('deleteDeviceConfirm', { id: device.id }))) return
     try {
       await api('DELETE', `/api/devices/${device.guid}`)
+      setActionError('')
+    } catch (err) {
+      setActionError(errorText(err))
+    }
+    await reload()
+  }
+
+  async function setEnabled(device: Device, on: boolean) {
+    try {
+      await api('POST', `/api/devices/${device.guid}/${on ? 'enable' : 'disable'}`)
       setActionError('')
     } catch (err) {
       setActionError(errorText(err))
@@ -63,6 +73,8 @@ export function Devices(props: { me: User }) {
                 <th>{t('id')}</th>
                 <th>{t('deviceName')}</th>
                 <th>{t('owner')}</th>
+                <th>{t('deviceGroup')}</th>
+                <th>{t('strategy')}</th>
                 <th>{t('system')}</th>
                 <th>{t('version')}</th>
                 <th>{t('address')}</th>
@@ -78,6 +90,7 @@ export function Devices(props: { me: User }) {
                     <span className={d.is_online ? 'badge on' : 'badge'}>
                       {d.is_online ? t('online') : t('offline')}
                     </span>
+                    {d.status === 0 && <span className="badge off">{t('disabled')}</span>}
                   </td>
                   <td className="mono">{d.id}</td>
                   <td>
@@ -85,6 +98,8 @@ export function Devices(props: { me: User }) {
                     {d.device_username && <span className="muted"> · {d.device_username}</span>}
                   </td>
                   <td>{d.user_name || <span className="muted">{t('unassigned')}</span>}</td>
+                  <td>{d.device_group_name}</td>
+                  <td>{d.strategy_name}</td>
                   <td>{d.os}</td>
                   <td>{d.version}</td>
                   <td className="mono">{d.ip}</td>
@@ -94,6 +109,9 @@ export function Devices(props: { me: User }) {
                     <td className="row-actions">
                       <button type="button" onClick={() => setEditing(d)}>
                         {t('edit')}
+                      </button>
+                      <button type="button" onClick={() => void setEnabled(d, d.status === 0)}>
+                        {d.status === 0 ? t('enable') : t('disable')}
                       </button>
                       <button type="button" className="danger" onClick={() => void remove(d)}>
                         {t('delete')}
@@ -123,12 +141,15 @@ function EditDevice(props: { device: Device; onClose: () => void }) {
   const { device } = props
   const [owner, setOwner] = useState(device.user_name)
   const [note, setNote] = useState(device.note)
+  const [group, setGroup] = useState(device.device_group_name)
   const users = useLoader(() => listAll<User>('/api/users'))
+  const groups = useLoader(() => listAll<DeviceGroup>('/api/device-groups'))
 
   async function save() {
     const assign = (type: string, value: string) =>
       api('POST', `/api/devices/${device.guid}/assign`, { type, value })
     if (owner !== device.user_name) await assign('user_name', owner)
+    if (group !== device.device_group_name) await assign('device_group_name', group)
     if (note !== device.note) await assign('note', note)
   }
 
@@ -149,6 +170,19 @@ function EditDevice(props: { device: Device; onClose: () => void }) {
           {/* Keep the current owner selectable while the list is still loading. */}
           {owner && !users.data?.some((u) => u.name === owner) && (
             <option value={owner}>{owner}</option>
+          )}
+        </select>
+      </Field>
+      <Field label={t('deviceGroup')}>
+        <select value={group} onChange={(e) => setGroup(e.target.value)}>
+          <option value="">{t('noDeviceGroup')}</option>
+          {(groups.data ?? []).map((g) => (
+            <option key={g.guid} value={g.name}>
+              {g.name}
+            </option>
+          ))}
+          {group && !groups.data?.some((g) => g.name === group) && (
+            <option value={group}>{group}</option>
           )}
         </select>
       </Field>

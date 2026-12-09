@@ -13,8 +13,8 @@ use super::{
     },
     admin::clip,
     db::User,
-    device,
-    http::{ok_empty, ApiError, ApiResult, Authed, Paging, RawBody},
+    audit::{self, Op},
+    http::{ok_empty, ApiError, ApiResult, Authed, ClientIp, Paging, RawBody},
     Yd,
 };
 use axum::{
@@ -58,7 +58,7 @@ async fn level_of(yd: &Yd, user: &User, ab: &Ab) -> ApiResult<i64> {
     if user.is_admin {
         return Ok(RULE_FULL);
     }
-    Ok(yd.db.ab_shared_rule(ab.id, user.id).await?)
+    Ok(yd.db.ab_shared_rule(ab.id, user).await?)
 }
 
 /// The address book, if the user may use it at least as much as `need`. One they may not
@@ -110,7 +110,7 @@ fn platform_of(os: &str) -> &'static str {
     }
 }
 
-fn peer_payload(p: &AbPeer, ab: &Ab, user: &User) -> Value {
+fn peer_payload(p: &AbPeer, ab: &Ab) -> Value {
     let mut out = json!({
         "id": p.id,
         // A personal address book keeps the hash a client stored after a successful
@@ -127,7 +127,7 @@ fn peer_payload(p: &AbPeer, ab: &Ab, user: &User) -> Value {
     // For a device registered here that the user may see, what the device itself reported
     // is better than what some client remembered about it.
     let hostname = p.dev_hostname.as_deref().unwrap_or_default();
-    if !hostname.is_empty() && device::visible_to(user, p.dev_owner) {
+    if !hostname.is_empty() && p.dev_visible {
         out["hostname"] = json!(hostname);
         out["username"] = json!(p.dev_username.as_deref().unwrap_or_default());
         let platform = platform_of(p.dev_os.as_deref().unwrap_or_default());
@@ -240,16 +240,14 @@ pub(crate) async fn peers(
         .db
         .list_ab_peers(
             ab.id,
+            &authed.user,
             params.get("id").map(|x| x.as_str()),
             params.get("alias").map(|x| x.as_str()),
             limit,
             offset,
         )
         .await?;
-    let data: Vec<Value> = peers
-        .iter()
-        .map(|p| peer_payload(p, &ab, &authed.user))
-        .collect();
+    let data: Vec<Value> = peers.iter().map(|p| peer_payload(p, &ab)).collect();
     Ok(Json(json!({ "total": total, "data": data })))
 }
 
@@ -454,6 +452,7 @@ struct SharedReq {
 pub(crate) async fn shared_add(
     Extension(yd): Extension<Yd>,
     authed: Authed,
+    ClientIp(ip): ClientIp,
     body: RawBody,
 ) -> ApiResult<Json<Value>> {
     let req: SharedReq = body.json()?;
@@ -472,6 +471,7 @@ pub(crate) async fn shared_add(
         .db
         .create_shared_ab(authed.user.id, &name, &note, &info)
         .await?;
+    audit::console(&yd, &authed.user, &ip, Op::AddAb, &name, json!({})).await;
     log::info!("{} created shared address book {name:?}", authed.user.name);
     Ok(Json(profile_payload(&ab, RULE_FULL)))
 }
@@ -479,6 +479,7 @@ pub(crate) async fn shared_add(
 pub(crate) async fn shared_update(
     Extension(yd): Extension<Yd>,
     authed: Authed,
+    ClientIp(ip): ClientIp,
     body: RawBody,
 ) -> ApiResult<Response> {
     let req: SharedReq = body.json()?;
@@ -522,6 +523,7 @@ pub(crate) async fn shared_update(
             owner_id,
         )
         .await?;
+    audit::console(&yd, &authed.user, &ip, Op::RenameAb, &ab.name, json!({})).await;
     log::info!(
         "{} updated shared address book {:?}",
         authed.user.name,
@@ -533,6 +535,7 @@ pub(crate) async fn shared_update(
 pub(crate) async fn shared_delete(
     Extension(yd): Extension<Yd>,
     authed: Authed,
+    ClientIp(ip): ClientIp,
     body: RawBody,
 ) -> ApiResult<Response> {
     let guids: Vec<String> = body.json()?;
@@ -550,6 +553,7 @@ pub(crate) async fn shared_delete(
     }
     for ab in &books {
         yd.db.delete_ab(ab.id).await?;
+        audit::console(&yd, &authed.user, &ip, Op::DeleteAb, &ab.name, json!({})).await;
         log::info!(
             "{} deleted shared address book {:?}",
             authed.user.name,
@@ -566,7 +570,7 @@ fn rule_payload(rule: &AbRule) -> Value {
         "guid": rule.guid,
         // Neither a user nor a group: the rule is for everybody.
         "user": rule.user_name,
-        "group": Value::Null,
+        "group": rule.group_name,
         "rule": rule.rule,
     })
 }
@@ -615,14 +619,23 @@ struct RuleReq {
 pub(crate) async fn rule_add(
     Extension(yd): Extension<Yd>,
     authed: Authed,
+    ClientIp(ip): ClientIp,
     body: RawBody,
 ) -> ApiResult<Json<Value>> {
     let req: RuleReq = body.json()?;
     let ab = shared_for_rules(&yd, &authed.user, &req.guid).await?;
     let rule = checked_rule(req.rule)?;
-    if req.group.as_deref().is_some_and(|x| !x.trim().is_empty()) {
-        return Err(ApiError::msg("Rules for user groups are not supported yet"));
-    }
+    let group_id = match req.group.as_deref().map(|x| x.trim()) {
+        Some(name) if !name.is_empty() => {
+            let group = yd
+                .db
+                .user_group_by_name(name)
+                .await?
+                .ok_or_else(|| ApiError::msg("User group not found"))?;
+            Some(group.id)
+        }
+        _ => None,
+    };
     let user_id = match req.user.as_deref().map(|x| x.trim()) {
         Some(name) if !name.is_empty() => {
             let user = yd
@@ -637,14 +650,22 @@ pub(crate) async fn rule_add(
         }
         _ => None,
     };
-    let Some(added) = yd.db.add_ab_rule(ab.id, user_id, rule).await? else {
+    if user_id.is_some() && group_id.is_some() {
+        return Err(ApiError::msg("A rule is for a user or for a group, not both"));
+    }
+    let Some(added) = yd.db.add_ab_rule(ab.id, user_id, group_id, rule).await? else {
         return Err(ApiError::msg("There is already a rule for this user"));
     };
+    audit::console(&yd, &authed.user, &ip, Op::AddAbRule, &ab.name, json!({})).await;
     log::info!(
         "{} shared address book {:?} with {} at level {rule}",
         authed.user.name,
         ab.name,
-        added.user_name.as_deref().unwrap_or("everyone"),
+        added
+            .user_name
+            .as_deref()
+            .or(added.group_name.as_deref())
+            .unwrap_or("everyone"),
     );
     Ok(Json(rule_payload(&added)))
 }
@@ -667,18 +688,22 @@ async fn rule_for_change(yd: &Yd, user: &User, guid: &str) -> ApiResult<AbRule> 
 pub(crate) async fn rule_update(
     Extension(yd): Extension<Yd>,
     authed: Authed,
+    ClientIp(ip): ClientIp,
     body: RawBody,
 ) -> ApiResult<Response> {
     let req: RuleReq = body.json()?;
     let level = checked_rule(req.rule)?;
     let rule = rule_for_change(&yd, &authed.user, &req.guid).await?;
     yd.db.set_ab_rule(&rule.guid, level).await?;
+    let info = json!({ "rule": rule.guid, "level": level });
+    audit::console(&yd, &authed.user, &ip, Op::UpdateAbRule, "", info).await;
     Ok(ok_empty())
 }
 
 pub(crate) async fn rules_delete(
     Extension(yd): Extension<Yd>,
     authed: Authed,
+    ClientIp(ip): ClientIp,
     body: RawBody,
 ) -> ApiResult<Response> {
     let guids: Vec<String> = body.json()?;
@@ -689,6 +714,7 @@ pub(crate) async fn rules_delete(
     for rule in &rules {
         yd.db.delete_ab_rule(&rule.guid).await?;
     }
+    audit::console(&yd, &authed.user, &ip, Op::DeleteAbRule, "", json!({ "rules": guids })).await;
     Ok(ok_empty())
 }
 
@@ -701,7 +727,10 @@ pub(crate) async fn legacy_get(
     authed: Authed,
 ) -> ApiResult<Json<Value>> {
     let ab = yd.db.personal_ab(authed.user.id).await?;
-    let (_, peers) = yd.db.list_ab_peers(ab.id, None, None, MAX_PEERS, 0).await?;
+    let (_, peers) = yd
+        .db
+        .list_ab_peers(ab.id, &authed.user, None, None, MAX_PEERS, 0)
+        .await?;
     let tags = yd.db.list_ab_tags(ab.id).await?;
     let mut colors = Map::new();
     for tag in &tags {

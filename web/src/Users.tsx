@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { api, listAll, type User } from './api'
+import { RoleSelect } from './Access'
+import { api, listAll, type ControlRole, type User, type UserGroup } from './api'
 import { errorText, t } from './i18n'
 import { Field, FormDialog } from './ui'
 import { useLoader } from './useLoader'
@@ -48,6 +49,8 @@ export function Users(props: { me: User }) {
                 <th>{t('displayName')}</th>
                 <th>{t('email')}</th>
                 <th>{t('role')}</th>
+                <th>{t('userGroup')}</th>
+                <th>{t('controlRole')}</th>
                 <th>{t('signInMethod')}</th>
                 <th>{t('status')}</th>
                 <th>{t('note')}</th>
@@ -66,6 +69,8 @@ export function Users(props: { me: User }) {
                     <td>{u.display_name}</td>
                     <td>{u.email}</td>
                     <td>{u.is_admin ? t('admin') : t('member')}</td>
+                    <td>{u.group_name}</td>
+                    <td>{u.control_role}</td>
                     <td>{u.has_password ? t('passwordAndSso') : t('ssoOnly')}</td>
                     <td>
                       <span className={u.status === 1 ? 'badge on' : 'badge'}>
@@ -134,13 +139,32 @@ function EditUser(props: { user?: User; onClose: () => void }) {
   const [note, setNote] = useState(user?.note ?? '')
   const [password, setPassword] = useState('')
   const [isAdmin, setIsAdmin] = useState(user?.is_admin ?? false)
+  const [group, setGroup] = useState(user?.group_name ?? '')
+  const [role, setRole] = useState(user?.control_role ?? '')
+  const groups = useLoader(() => listAll<UserGroup>('/api/user-groups'))
+  const roles = useLoader(() => listAll<ControlRole>('/api/control-roles'))
 
   async function save() {
-    const fields = { display_name: displayName, email, note, is_admin: isAdmin }
+    const fields = {
+      display_name: displayName,
+      email,
+      note,
+      is_admin: isAdmin,
+      group_name: group,
+    }
     if (user) {
-      await api('PUT', `/api/users/${user.guid}`, { ...fields, password: password || undefined })
+      await api('PUT', `/api/users/${user.guid}`, {
+        ...fields,
+        control_role: role,
+        password: password || undefined,
+      })
     } else {
-      await api('POST', '/api/users', { ...fields, name: name.trim(), password })
+      const created = await api<User>('POST', '/api/users', {
+        ...fields,
+        name: name.trim(),
+        password,
+      })
+      if (role) await api('PUT', `/api/users/${created.guid}`, { control_role: role })
     }
   }
 
@@ -176,6 +200,22 @@ function EditUser(props: { user?: User; onClose: () => void }) {
       </Field>
       <Field label={t('email')}>
         <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+      </Field>
+      <Field label={t('userGroup')}>
+        <select value={group} onChange={(e) => setGroup(e.target.value)}>
+          {(groups.data ?? []).map((g) => (
+            <option key={g.guid} value={g.name}>
+              {g.name}
+            </option>
+          ))}
+          {/* Keep the current group selectable while the list is still loading. */}
+          {group && !groups.data?.some((g) => g.name === group) && (
+            <option value={group}>{group}</option>
+          )}
+        </select>
+      </Field>
+      <Field label={t('controlRole')} hint={t('userRoleHint')}>
+        <RoleSelect roles={roles.data ?? []} value={role} onChange={setRole} />
       </Field>
       <Field label={t('note')}>
         <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} />

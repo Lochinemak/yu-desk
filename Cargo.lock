@@ -1718,6 +1718,7 @@ dependencies = [
  "tempfile",
  "tokio-tungstenite 0.29.0",
  "tower-http 0.3.3",
+ "tower-service",
  "tungstenite 0.29.0",
  "uuid",
  "whoami",

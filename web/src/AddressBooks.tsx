@@ -553,6 +553,7 @@ function Sharing(props: { book: AbProfile; admin: boolean; onClose: () => void }
     props.admin ? listAll<User>('/api/users') : Promise.resolve<User[]>([]),
   )
   const [user, setUser] = useState('')
+  const [toGroup, setToGroup] = useState(false)
   const [level, setLevel] = useState(READ)
   const [error, setError] = useState('')
 
@@ -579,7 +580,9 @@ function Sharing(props: { book: AbProfile; admin: boolean; onClose: () => void }
       <ul className="rows">
         {(rules.data ?? []).map((rule) => (
           <li key={rule.guid}>
-            <span className="grow">{rule.user ?? t('everyone')}</span>
+            <span className="grow">
+              {rule.user ?? (rule.group ? t('endUserGroup', { name: rule.group }) : t('everyone'))}
+            </span>
             <select
               aria-label={t('permission')}
               value={rule.rule}
@@ -610,9 +613,11 @@ function Sharing(props: { book: AbProfile; admin: boolean; onClose: () => void }
           e.preventDefault()
           const sent = user
           void act(async () => {
+            const name = sent.trim() || undefined
             await api('POST', '/api/ab/rule', {
               guid: book.guid,
-              user: sent.trim() || undefined,
+              user: toGroup ? undefined : name,
+              group: toGroup ? name : undefined,
               rule: level,
             })
             // Leave alone whatever was typed while the request was on its way.
@@ -620,9 +625,17 @@ function Sharing(props: { book: AbProfile; admin: boolean; onClose: () => void }
           })
         }}
       >
+        <select
+          aria-label={t('shareTargetKind')}
+          value={toGroup ? 'group' : 'user'}
+          onChange={(e) => setToGroup(e.target.value === 'group')}
+        >
+          <option value="user">{t('shareUser')}</option>
+          <option value="group">{t('userGroup')}</option>
+        </select>
         <input
           className="grow"
-          list="share-users"
+          list={toGroup ? undefined : 'share-users'}
           placeholder={t('shareWithUser')}
           aria-label={t('shareWithUser')}
           value={user}
