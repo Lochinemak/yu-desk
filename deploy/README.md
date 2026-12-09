@@ -35,11 +35,19 @@ git submodule update --init
 cd deploy && cp .env.example .env
 ```
 
-编辑 `.env`（至少填 `RELAY_HOST`），然后：
+编辑 `.env`（至少填 `RELAY_HOST`），然后拉取 CI 构建好的镜像（`ghcr.io/lochinemak/yu-desk`，amd64 与 arm64）并启动：
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+也可以在本机从源码构建：
 
 ```bash
 docker compose up -d --build
 ```
+
+镜像标签：`latest` 和 `main` 跟随主分支，`sha-<提交>` 固定到某次提交，推送 `v1.2.3` 这样的 Git 标签会生成 `1.2.3` 与 `1.2`。
 
 首次启动会创建管理员账户 `admin`。如果没有在 `.env` 里设置 `ADMIN_PASSWORD`，随机密码只在日志里出现一次：
 

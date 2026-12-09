@@ -1,7 +1,8 @@
 # yu-desk: ID server + API + web console (hbbs) and relay (hbbr).
 #
 #   cp .env.example .env    # then fill it in
-#   docker compose up -d --build
+#   docker compose pull && docker compose up -d     # the image built by CI
+#   docker compose up -d --build                    # or build it here
 #
 # Host networking is used, as the upstream project recommends, so that the servers see the
 # real addresses of clients. Open these ports on the firewall:
@@ -13,7 +14,7 @@
 services:
   hbbs:
     build: ..
-    image: yu-desk:latest
+    image: ${IMAGE:-ghcr.io/lochinemak/yu-desk:latest}
     container_name: yu-desk-hbbs
     network_mode: host
     restart: unless-stopped
@@ -27,7 +28,7 @@ services:
       - hbbr
 
   hbbr:
-    image: yu-desk:latest
+    image: ${IMAGE:-ghcr.io/lochinemak/yu-desk:latest}
     container_name: yu-desk-hbbr
     network_mode: host
     restart: unless-stopped
