@@ -1,6 +1,8 @@
 use super::{
-    ab, account, admin, audit, auth, config::SESSION_TTL_SECS, db::User, device, groups, oidc,
-    strategy, web, Yd,
+    ab, account, admin, audit, auth, config::SESSION_TTL_SECS, db::User, deploy, device, groups,
+    mail, oidc,
+    perm::{self, Grants},
+    strategy, tfa, tokens, web, Yd,
 };
 use axum::{
     async_trait,
@@ -28,6 +30,16 @@ pub(crate) fn router(yd: Yd) -> Router {
         .route("/api/logout", post(account::logout))
         .route("/api/currentUser", post(account::current_user))
         .route("/api/user/password", put(account::change_password))
+        .route("/api/user/tfa", get(tfa::status))
+        .route("/api/user/tfa/totp/setup", post(tfa::setup))
+        .route("/api/user/tfa/totp/enable", post(tfa::enable))
+        .route("/api/user/tfa/totp/disable", post(tfa::disable))
+        .route("/api/user/tfa/backup-codes", post(tfa::new_codes))
+        .route("/api/user/tfa/email", put(tfa::set_email))
+        .route("/api/tokens", get(tokens::list).post(tokens::create))
+        .route("/api/tokens/:guid", delete(tokens::delete))
+        .route("/api/invite", get(mail::get_invite).post(mail::accept_invite))
+        .route("/api/switch-grant", post(deploy::switch_grant))
         .route("/api/oidc/auth", post(oidc::http_auth))
         .route("/api/oidc/auth-query", get(oidc::http_auth_query))
         .route("/api/oidc/callback", get(oidc::http_callback))
@@ -36,6 +48,13 @@ pub(crate) fn router(yd: Yd) -> Router {
         .route("/api/sysinfo", post(device::sysinfo))
         .route("/api/sysinfo_ver", post(device::sysinfo_ver))
         .route("/api/users", get(admin::list_users).post(admin::create_user))
+        .route("/api/users/invite", post(mail::invite))
+        .route("/api/users/tfa/totp/enforce", put(tfa::enforce))
+        .route(
+            "/api/users/disable_login_verification",
+            put(tfa::disable_login_verification),
+        )
+        .route("/api/users/force-logout", post(tfa::force_logout))
         .route(
             "/api/users/:guid",
             put(admin::update_user).delete(admin::delete_user),
@@ -43,6 +62,8 @@ pub(crate) fn router(yd: Yd) -> Router {
         .route("/api/users/:guid/disable", post(admin::disable_user))
         .route("/api/users/:guid/enable", post(admin::enable_user))
         .route("/api/devices", get(admin::list_devices))
+        .route("/api/devices/cli", post(deploy::assign))
+        .route("/api/devices/deploy", post(deploy::deploy))
         .route("/api/devices/:guid", delete(admin::delete_device))
         .route("/api/devices/:guid/assign", post(admin::assign_device))
         .route("/api/devices/:guid/disable", post(admin::disable_device))
@@ -101,16 +122,43 @@ pub(crate) fn router(yd: Yd) -> Router {
         )
         .route(
             "/api/control-roles",
-            get(groups::list_control_roles).post(groups::create_control_role),
+            get(groups::list_control_roles)
+                .post(groups::create_control_role)
+                .delete(groups::delete_control_roles),
         )
+        .route("/api/control-roles/enable", put(groups::enable_control_roles))
+        .route("/api/control-roles/users", delete(groups::remove_control_role_users))
         .route(
             "/api/control-roles/:guid",
-            put(groups::update_control_role).delete(groups::delete_control_role),
+            get(groups::get_control_role)
+                .put(groups::update_control_role)
+                .delete(groups::delete_control_role),
         )
+        .route("/api/control-roles/:guid/users", post(groups::add_control_role_users))
+        .route(
+            "/api/admin-roles",
+            get(perm::list_roles)
+                .post(perm::create_role)
+                .delete(perm::delete_roles),
+        )
+        .route(
+            "/api/admin-roles/:guid",
+            get(perm::get_role).put(perm::update_role),
+        )
+        .route(
+            "/api/admin-roles/:guid/users",
+            post(perm::add_members).delete(perm::remove_members),
+        )
+        .route("/api/permissions", get(perm::catalog))
         .route(
             "/api/settings/access",
             get(groups::get_access_settings).put(groups::put_access_settings),
         )
+        .route(
+            "/api/settings/smtp",
+            get(mail::get_settings).put(mail::put_settings),
+        )
+        .route("/api/settings/smtp/test", post(mail::test_settings))
         .route("/api/ab", get(ab::legacy_get).post(ab::legacy_post))
         .route("/api/ab/settings", get(ab::settings).post(ab::settings))
         .route("/api/ab/personal", get(ab::personal).post(ab::personal))
@@ -218,17 +266,22 @@ pub(crate) fn bearer_token(headers: &HeaderMap) -> Option<String> {
 pub(crate) struct Authed {
     pub(crate) user: User,
     pub(crate) token_hash: Vec<u8>,
+    /// What the caller may administer.
+    pub(crate) grants: Grants,
+    /// The request came with an API token rather than a login.
+    pub(crate) api_token: bool,
+    /// A login that may only set up two-factor sign-in, which the administrator requires.
+    pub(crate) restricted: bool,
 }
 
-impl Authed {
-    pub(crate) fn require_admin(&self) -> ApiResult<()> {
-        if self.user.is_admin {
-            Ok(())
-        } else {
-            Err(ApiError::admin_required())
-        }
-    }
-}
+/// Routes a restricted login may use.
+const RESTRICTED_PATHS: [&str; 5] = [
+    "/api/currentUser",
+    "/api/logout",
+    "/api/user/tfa",
+    "/api/user/tfa/totp/setup",
+    "/api/user/tfa/totp/enable",
+];
 
 #[async_trait]
 impl<B: Send> FromRequest<B> for Authed {
@@ -238,10 +291,38 @@ impl<B: Send> FromRequest<B> for Authed {
         let yd = yd_of(req)?;
         let token = bearer_token(req.headers()).ok_or_else(ApiError::unauthorized)?;
         let token_hash = auth::token_hash(&token);
-        match yd.db.session_user(&token_hash, SESSION_TTL_SECS).await? {
-            Some(user) => Ok(Self { user, token_hash }),
-            None => Err(ApiError::unauthorized()),
+        let path = req.uri().path().to_owned();
+        if let Some((user, restricted)) = yd.db.session(&token_hash, SESSION_TTL_SECS).await? {
+            if restricted && !RESTRICTED_PATHS.contains(&path.as_str()) {
+                return Err(ApiError::msg(tfa::MSG_SETUP_REQUIRED));
+            }
+            let grants = if restricted {
+                Grants::default()
+            } else {
+                yd.db.grants(&user, None).await?
+            };
+            return Ok(Self {
+                user,
+                token_hash,
+                grants,
+                api_token: false,
+                restricted,
+            });
         }
+        if let Some((user, perms)) = yd.db.api_token_user(&token_hash).await? {
+            if !tokens::token_may(req.method(), &path, &perms) {
+                return Err(ApiError::msg("This API token cannot be used here"));
+            }
+            let grants = yd.db.grants(&user, Some(perms)).await?;
+            return Ok(Self {
+                user,
+                token_hash,
+                grants,
+                api_token: true,
+                restricted: false,
+            });
+        }
+        Err(ApiError::unauthorized())
     }
 }
 
@@ -362,11 +443,14 @@ pub(crate) fn user_payload(user: &User) -> Value {
         "group_name": user.group_name.clone().unwrap_or_default(),
         "control_role": user.control_role.clone().unwrap_or_default(),
         "strategy_name": user.strategy_name.clone().unwrap_or_default(),
+        "admin_roles": user.admin_role_names(),
+        "tfa_enabled": user.totp_enabled,
+        "tfa_enforced": user.totp_enforced,
         "has_password": !user.password_hash.is_empty(),
         "created_at": user.created_at,
         // The desktop client refuses a user without this object.
         "info": {
-            "email_verification": false,
+            "email_verification": user.email_verification,
             "email_alarm_notification": false,
             "login_device_whitelist": [],
             "other": {},

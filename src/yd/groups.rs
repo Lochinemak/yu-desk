@@ -11,7 +11,7 @@ use super::{
     },
     audit::{self, Op},
     http::{ok_empty, ApiError, ApiResult, Authed, ClientIp, Paging, RawBody},
-    Yd,
+    perm, Yd,
 };
 use axum::{
     extract::{Extension, Path, Query},
@@ -159,7 +159,7 @@ pub(crate) async fn list_user_groups(
     Query(paging): Query<Paging>,
     Query(params): Query<HashMap<String, String>>,
 ) -> ApiResult<Json<Value>> {
-    authed.require_admin()?;
+    authed.grants.need(perm::USER_GROUPS_VIEW)?;
     let (limit, offset) = paging.limit_offset();
     let (total, groups) = yd
         .db
@@ -233,7 +233,7 @@ pub(crate) async fn create_user_group(
     ClientIp(ip): ClientIp,
     body: RawBody,
 ) -> ApiResult<Json<Value>> {
-    authed.require_admin()?;
+    authed.grants.need(perm::USER_GROUPS_EDIT)?;
     let mut req: GroupReq = body.json()?;
     let name = checked_name(req.name.take().as_deref().unwrap_or_default())?;
     if yd.db.user_group_by_name(&name).await?.is_some() {
@@ -259,7 +259,7 @@ pub(crate) async fn update_user_group(
     Path(guid): Path<String>,
     body: RawBody,
 ) -> ApiResult<Response> {
-    authed.require_admin()?;
+    authed.grants.need(perm::USER_GROUPS_EDIT)?;
     let req: GroupReq = body.json()?;
     let group = target_user_group(&yd, &guid).await?;
     apply_user_group(&yd, &group, req).await?;
@@ -274,7 +274,7 @@ pub(crate) async fn delete_user_group(
     ClientIp(ip): ClientIp,
     Path(guid): Path<String>,
 ) -> ApiResult<Response> {
-    authed.require_admin()?;
+    authed.grants.need(perm::USER_GROUPS_EDIT)?;
     let group = target_user_group(&yd, &guid).await?;
     if group.id == DEFAULT_GROUP_ID {
         return Err(ApiError::msg("The default group cannot be deleted"));
@@ -293,7 +293,7 @@ pub(crate) async fn add_users_to_group(
     Path(guid): Path<String>,
     body: RawBody,
 ) -> ApiResult<Response> {
-    authed.require_admin()?;
+    authed.grants.need(perm::USER_GROUPS_EDIT)?;
     let guids: Vec<String> = body.json()?;
     let group = target_user_group(&yd, &guid).await?;
     let mut users = Vec::with_capacity(guids.len());
@@ -303,6 +303,7 @@ pub(crate) async fn add_users_to_group(
             .user_by_guid(guid)
             .await?
             .ok_or_else(|| ApiError::msg("User not found"))?;
+        authed.grants.need_user(perm::USERS_CHANGE_GROUP, &user)?;
         users.push(user);
     }
     for user in &users {
@@ -344,7 +345,7 @@ pub(crate) async fn list_device_groups(
     Query(paging): Query<Paging>,
     Query(params): Query<HashMap<String, String>>,
 ) -> ApiResult<Json<Value>> {
-    authed.require_admin()?;
+    authed.grants.need(perm::DEVICE_GROUPS_VIEW)?;
     let (limit, offset) = paging.limit_offset();
     let (total, groups) = yd
         .db
@@ -415,7 +416,7 @@ pub(crate) async fn create_device_group(
     ClientIp(ip): ClientIp,
     body: RawBody,
 ) -> ApiResult<Json<Value>> {
-    authed.require_admin()?;
+    authed.grants.need(perm::DEVICE_GROUPS_EDIT)?;
     let mut req: GroupReq = body.json()?;
     let name = checked_name(req.name.take().as_deref().unwrap_or_default())?;
     if yd.db.device_group_by_name(&name).await?.is_some() {
@@ -440,7 +441,7 @@ pub(crate) async fn update_device_group(
     Path(guid): Path<String>,
     body: RawBody,
 ) -> ApiResult<Response> {
-    authed.require_admin()?;
+    authed.grants.need(perm::DEVICE_GROUPS_EDIT)?;
     let req: GroupReq = body.json()?;
     let group = target_device_group(&yd, &guid).await?;
     apply_device_group(&yd, &group, req).await?;
@@ -455,7 +456,7 @@ pub(crate) async fn delete_device_group(
     ClientIp(ip): ClientIp,
     Path(guid): Path<String>,
 ) -> ApiResult<Response> {
-    authed.require_admin()?;
+    authed.grants.need(perm::DEVICE_GROUPS_EDIT)?;
     let group = target_device_group(&yd, &guid).await?;
     yd.db.delete_device_group(group.id).await?;
     audit::console(&yd, &authed.user, &ip, Op::DeleteGroup, &group.name, json!({})).await;
@@ -484,11 +485,18 @@ pub(crate) async fn add_devices_to_group(
     Path(guid): Path<String>,
     body: RawBody,
 ) -> ApiResult<Response> {
-    authed.require_admin()?;
+    authed.grants.need(perm::DEVICE_GROUPS_EDIT)?;
     let names: Vec<String> = body.json()?;
     let group = target_device_group(&yd, &guid).await?;
-    for id in devices_named(&yd, &names).await? {
-        yd.db.set_device_group(&id, Some(group.id)).await?;
+    let ids = devices_named(&yd, &names).await?;
+    for id in &ids {
+        authed
+            .grants
+            .need_device(&yd.db, perm::DEVICES_CHANGE_GROUP, id)
+            .await?;
+    }
+    for id in &ids {
+        yd.db.set_device_group(id, Some(group.id)).await?;
     }
     audit::console(&yd, &authed.user, &ip, Op::UpdateGroup, &group.name, json!({})).await;
     log::info!(
@@ -507,11 +515,18 @@ pub(crate) async fn remove_devices_from_group(
     Path(guid): Path<String>,
     body: RawBody,
 ) -> ApiResult<Response> {
-    authed.require_admin()?;
+    authed.grants.need(perm::DEVICE_GROUPS_EDIT)?;
     let names: Vec<String> = body.json()?;
     let group = target_device_group(&yd, &guid).await?;
-    for id in devices_named(&yd, &names).await? {
-        yd.db.set_device_group(&id, None).await?;
+    let ids = devices_named(&yd, &names).await?;
+    for id in &ids {
+        authed
+            .grants
+            .need_device(&yd.db, perm::DEVICES_CHANGE_GROUP, id)
+            .await?;
+    }
+    for id in &ids {
+        yd.db.set_device_group(id, None).await?;
     }
     audit::console(&yd, &authed.user, &ip, Op::UpdateGroup, &group.name, json!({})).await;
     log::info!(
@@ -524,12 +539,17 @@ pub(crate) async fn remove_devices_from_group(
 }
 
 // ------------------------------------------------------------ control roles
+//
+// Paths and fields follow `res/control-roles.py`; the permissions themselves are set in
+// the web console, as that script says.
 
 fn role_payload(role: &ControlRole) -> Value {
     json!({
         "guid": role.guid,
         "name": role.name,
         "note": role.note,
+        "status": if role.enabled { 1 } else { 0 },
+        "user_count": role.users,
         "permissions": decode_permissions(role.permissions),
     })
 }
@@ -537,19 +557,40 @@ fn role_payload(role: &ControlRole) -> Value {
 pub(crate) async fn list_control_roles(
     Extension(yd): Extension<Yd>,
     authed: Authed,
+    Query(paging): Query<Paging>,
+    Query(params): Query<HashMap<String, String>>,
 ) -> ApiResult<Json<Value>> {
-    authed.require_admin()?;
-    let roles = yd.db.list_control_roles().await?;
+    authed.grants.need(perm::CONTROL_ROLES_VIEW)?;
+    let (limit, offset) = paging.limit_offset();
+    let status = params.get("status").and_then(|x| x.parse::<i64>().ok());
+    let (total, roles) = yd
+        .db
+        .list_control_roles(
+            params.get("name").map(|x| x.as_str()),
+            status.map(|x| x != 0),
+            limit,
+            offset,
+        )
+        .await?;
     let data: Vec<Value> = roles.iter().map(role_payload).collect();
-    Ok(Json(json!({ "total": data.len(), "data": data })))
+    Ok(Json(json!({ "total": total, "data": data })))
+}
+
+pub(crate) async fn get_control_role(
+    Extension(yd): Extension<Yd>,
+    authed: Authed,
+    Path(guid): Path<String>,
+) -> ApiResult<Json<Value>> {
+    authed.grants.need(perm::CONTROL_ROLES_VIEW)?;
+    Ok(Json(role_payload(&target_role(&yd, &guid).await?)))
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct RoleReq {
-    name: String,
-    note: String,
-    permissions: Map<String, Value>,
+    name: Option<String>,
+    note: Option<String>,
+    permissions: Option<Map<String, Value>>,
 }
 
 pub(crate) async fn create_control_role(
@@ -558,17 +599,15 @@ pub(crate) async fn create_control_role(
     ClientIp(ip): ClientIp,
     body: RawBody,
 ) -> ApiResult<Json<Value>> {
-    authed.require_admin()?;
+    authed.grants.need(perm::CONTROL_ROLES_EDIT)?;
     let req: RoleReq = body.json()?;
-    let name = checked_name(&req.name)?;
-    let permissions = encode_permissions(&req.permissions)?;
+    let name = checked_name(req.name.as_deref().unwrap_or_default())?;
+    let permissions = encode_permissions(&req.permissions.unwrap_or_default())?;
     if yd.db.control_role_by_name(&name).await?.is_some() {
         return Err(ApiError::msg("This role name is taken"));
     }
-    let guid = yd
-        .db
-        .create_control_role(&name, &clip(&req.note, 300), permissions)
-        .await?;
+    let note = clip(req.note.as_deref().unwrap_or_default(), 300);
+    let guid = yd.db.create_control_role(&name, &note, permissions).await?;
     audit::console(&yd, &authed.user, &ip, Op::ChangeSettings, &name, json!({})).await;
     log::info!("{} created control role {name:?}", authed.user.name);
     match yd.db.control_role_by_guid(&guid).await? {
@@ -584,6 +623,7 @@ async fn target_role(yd: &Yd, guid: &str) -> ApiResult<ControlRole> {
         .ok_or_else(|| ApiError::msg("Control role not found"))
 }
 
+/// Changes what the request names and keeps the rest.
 pub(crate) async fn update_control_role(
     Extension(yd): Extension<Yd>,
     authed: Authed,
@@ -591,11 +631,21 @@ pub(crate) async fn update_control_role(
     Path(guid): Path<String>,
     body: RawBody,
 ) -> ApiResult<Response> {
-    authed.require_admin()?;
+    authed.grants.need(perm::CONTROL_ROLES_EDIT)?;
     let req: RoleReq = body.json()?;
     let role = target_role(&yd, &guid).await?;
-    let name = checked_name(&req.name)?;
-    let permissions = encode_permissions(&req.permissions)?;
+    let name = match req.name.as_deref() {
+        Some(name) => checked_name(name)?,
+        None => role.name.clone(),
+    };
+    let permissions = match &req.permissions {
+        Some(map) => encode_permissions(map)?,
+        None => role.permissions,
+    };
+    let note = match req.note.as_deref() {
+        Some(note) => clip(note, 300),
+        None => role.note.clone(),
+    };
     match yd.db.control_role_by_name(&name).await? {
         Some(other) if other.id != role.id => {
             return Err(ApiError::msg("This role name is taken"));
@@ -603,7 +653,7 @@ pub(crate) async fn update_control_role(
         _ => {}
     }
     yd.db
-        .update_control_role(role.id, &name, &clip(&req.note, 300), permissions)
+        .update_control_role(role.id, &name, &note, permissions)
         .await?;
     audit::console(&yd, &authed.user, &ip, Op::ChangeSettings, &role.name, json!({})).await;
     log::info!("{} updated control role {:?}", authed.user.name, role.name);
@@ -616,11 +666,131 @@ pub(crate) async fn delete_control_role(
     ClientIp(ip): ClientIp,
     Path(guid): Path<String>,
 ) -> ApiResult<Response> {
-    authed.require_admin()?;
+    authed.grants.need(perm::CONTROL_ROLES_EDIT)?;
     let role = target_role(&yd, &guid).await?;
     yd.db.delete_control_role(role.id).await?;
     audit::console(&yd, &authed.user, &ip, Op::ChangeSettings, &role.name, json!({})).await;
     log::info!("{} deleted control role {:?}", authed.user.name, role.name);
+    Ok(ok_empty())
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RolesReq {
+    guids: Vec<String>,
+    disable: bool,
+    user_guids: Vec<String>,
+}
+
+async fn roles_named(yd: &Yd, guids: &[String]) -> ApiResult<Vec<ControlRole>> {
+    let mut roles = Vec::with_capacity(guids.len());
+    for guid in guids {
+        roles.push(target_role(yd, guid.trim()).await?);
+    }
+    Ok(roles)
+}
+
+pub(crate) async fn delete_control_roles(
+    Extension(yd): Extension<Yd>,
+    authed: Authed,
+    ClientIp(ip): ClientIp,
+    body: RawBody,
+) -> ApiResult<Response> {
+    authed.grants.need(perm::CONTROL_ROLES_EDIT)?;
+    let req: RolesReq = body.json()?;
+    for role in roles_named(&yd, &req.guids).await? {
+        yd.db.delete_control_role(role.id).await?;
+        audit::console(&yd, &authed.user, &ip, Op::ChangeSettings, &role.name, json!({ "delete": true })).await;
+    }
+    Ok(ok_empty())
+}
+
+pub(crate) async fn enable_control_roles(
+    Extension(yd): Extension<Yd>,
+    authed: Authed,
+    ClientIp(ip): ClientIp,
+    body: RawBody,
+) -> ApiResult<Response> {
+    authed.grants.need(perm::CONTROL_ROLES_EDIT)?;
+    let req: RolesReq = body.json()?;
+    for role in roles_named(&yd, &req.guids).await? {
+        yd.db.set_control_role_enabled(role.id, !req.disable).await?;
+        audit::console(
+            &yd,
+            &authed.user,
+            &ip,
+            Op::ChangeSettings,
+            &role.name,
+            json!({ "enabled": !req.disable }),
+        )
+        .await;
+    }
+    Ok(ok_empty())
+}
+
+async fn set_users_role(
+    yd: &Yd,
+    authed: &Authed,
+    ip: &str,
+    guids: &[String],
+    role: Option<&ControlRole>,
+) -> ApiResult<()> {
+    authed.grants.need(perm::CONTROL_ROLES_EDIT)?;
+    let mut users = Vec::with_capacity(guids.len());
+    for guid in guids {
+        let user = yd
+            .db
+            .user_by_guid(guid.trim())
+            .await?
+            .ok_or_else(|| ApiError::msg("User not found"))?;
+        authed.grants.need_user(perm::USERS_CHANGE_CONTROL_ROLE, &user)?;
+        users.push(user);
+    }
+    for user in &users {
+        yd.db
+            .update_user(
+                user.id,
+                UserPatch {
+                    control_role_id: Some(role.map(|r| r.id)),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        audit::console(
+            yd,
+            &authed.user,
+            ip,
+            Op::UpdateUser,
+            &user.name,
+            json!({ "control_role": role.map(|r| r.name.as_str()).unwrap_or("") }),
+        )
+        .await;
+    }
+    Ok(())
+}
+
+pub(crate) async fn add_control_role_users(
+    Extension(yd): Extension<Yd>,
+    authed: Authed,
+    ClientIp(ip): ClientIp,
+    Path(guid): Path<String>,
+    body: RawBody,
+) -> ApiResult<Response> {
+    let req: RolesReq = body.json()?;
+    let role = target_role(&yd, &guid).await?;
+    set_users_role(&yd, &authed, &ip, &req.user_guids, Some(&role)).await?;
+    Ok(ok_empty())
+}
+
+/// Takes the users' own control role away; their group's applies again.
+pub(crate) async fn remove_control_role_users(
+    Extension(yd): Extension<Yd>,
+    authed: Authed,
+    ClientIp(ip): ClientIp,
+    body: RawBody,
+) -> ApiResult<Response> {
+    let req: RolesReq = body.json()?;
+    set_users_role(&yd, &authed, &ip, &req.user_guids, None).await?;
     Ok(ok_empty())
 }
 
@@ -630,6 +800,7 @@ fn settings_payload(settings: Settings) -> Value {
     json!({
         "require_login": settings.require_login,
         "admin_only_unassigned": settings.admin_only_unassigned,
+        "require_deploy": settings.require_deploy,
     })
 }
 
@@ -637,7 +808,7 @@ pub(crate) async fn get_access_settings(
     Extension(yd): Extension<Yd>,
     authed: Authed,
 ) -> ApiResult<Json<Value>> {
-    authed.require_admin()?;
+    authed.grants.need_super()?;
     Ok(Json(settings_payload(yd.db.access_settings().await?)))
 }
 
@@ -646,6 +817,7 @@ pub(crate) async fn get_access_settings(
 struct SettingsReq {
     require_login: Option<bool>,
     admin_only_unassigned: Option<bool>,
+    require_deploy: Option<bool>,
 }
 
 pub(crate) async fn put_access_settings(
@@ -654,7 +826,7 @@ pub(crate) async fn put_access_settings(
     ClientIp(ip): ClientIp,
     body: RawBody,
 ) -> ApiResult<Json<Value>> {
-    authed.require_admin()?;
+    authed.grants.need_super()?;
     let req: SettingsReq = body.json()?;
     let mut settings = yd.db.access_settings().await?;
     if let Some(x) = req.require_login {
@@ -662,6 +834,9 @@ pub(crate) async fn put_access_settings(
     }
     if let Some(x) = req.admin_only_unassigned {
         settings.admin_only_unassigned = x;
+    }
+    if let Some(x) = req.require_deploy {
+        settings.require_deploy = x;
     }
     yd.db.set_access_settings(settings).await?;
     audit::console(&yd, &authed.user, &ip, Op::ChangeSettings, "access", json!({})).await;

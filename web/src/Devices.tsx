@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { api, listAll, type Device, type DeviceGroup, type User } from './api'
+import { api, can, listAll, P, type Device, type DeviceGroup, type User } from './api'
 import { errorText, t } from './i18n'
 import { Field, FormDialog } from './ui'
 import { useLoader } from './useLoader'
@@ -12,7 +12,13 @@ function localTime(iso: string): string {
 }
 
 export function Devices(props: { me: User }) {
-  const admin = props.me.is_admin
+  const me = props.me
+  const admin = can(me, P.devicesView)
+  const canEdit =
+    can(me, P.devicesEditInfo) || can(me, P.devicesAssign) || can(me, P.devicesChangeGroup)
+  const canToggle = can(me, P.devicesEnableDisable)
+  const canDelete = can(me, P.devicesDelete)
+  const anyAction = canEdit || canToggle || canDelete
   const { data, error, loading, reload } = useLoader(() => listAll<Device>('/api/devices'))
   const [editing, setEditing] = useState<Device>()
   const [actionError, setActionError] = useState('')
@@ -80,7 +86,7 @@ export function Devices(props: { me: User }) {
                 <th>{t('address')}</th>
                 <th>{t('lastOnline')}</th>
                 <th>{t('note')}</th>
-                {admin && <th>{t('actions')}</th>}
+                {anyAction && <th>{t('actions')}</th>}
               </tr>
             </thead>
             <tbody>
@@ -105,17 +111,23 @@ export function Devices(props: { me: User }) {
                   <td className="mono">{d.ip}</td>
                   <td>{localTime(d.last_online)}</td>
                   <td>{d.note}</td>
-                  {admin && (
+                  {anyAction && (
                     <td className="row-actions">
-                      <button type="button" onClick={() => setEditing(d)}>
-                        {t('edit')}
-                      </button>
-                      <button type="button" onClick={() => void setEnabled(d, d.status === 0)}>
-                        {d.status === 0 ? t('enable') : t('disable')}
-                      </button>
-                      <button type="button" className="danger" onClick={() => void remove(d)}>
-                        {t('delete')}
-                      </button>
+                      {canEdit && (
+                        <button type="button" onClick={() => setEditing(d)}>
+                          {t('edit')}
+                        </button>
+                      )}
+                      {canToggle && (
+                        <button type="button" onClick={() => void setEnabled(d, d.status === 0)}>
+                          {d.status === 0 ? t('enable') : t('disable')}
+                        </button>
+                      )}
+                      {canDelete && (
+                        <button type="button" className="danger" onClick={() => void remove(d)}>
+                          {t('delete')}
+                        </button>
+                      )}
                     </td>
                   )}
                 </tr>

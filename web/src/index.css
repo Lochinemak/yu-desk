@@ -557,3 +557,57 @@ input.narrow {
   gap: 8px;
   margin-bottom: 6px;
 }
+
+.panel-box h3 {
+  margin: 0 0 8px;
+}
+
+img.qr {
+  display: block;
+  margin: 8px auto 12px;
+  background: #fff;
+}
+
+pre.codes {
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--off-bg);
+  font-size: 14px;
+  line-height: 1.6;
+  user-select: all;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 0 16px;
+}
+
+fieldset.checks {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+fieldset.checks .check {
+  margin-right: 14px;
+}
+
+.check-row {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.check-row:not(:empty) + .check-row:not(:empty) {
+  border-top: 1px dashed var(--border);
+  margin-top: 4px;
+  padding-top: 4px;
+}
+
+input.test-to {
+  flex: 0 1 260px;
+  width: 260px;
+}

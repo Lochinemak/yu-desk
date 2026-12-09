@@ -4,12 +4,12 @@
 use super::{
     auth,
     db::{
-        Device, DeviceFilter, NewUser, User, UserPatch, DEFAULT_GROUP_ID, STATUS_DISABLED,
-        STATUS_NORMAL,
+        Device, DeviceFilter, NewUser, User, UserFilter, UserPatch, DEFAULT_GROUP_ID,
+        STATUS_DISABLED, STATUS_NORMAL,
     },
     audit::{self, Op},
     http::{ok_empty, user_payload, ApiError, ApiResult, Authed, ClientIp, Paging, RawBody},
-    Yd,
+    perm, Yd,
 };
 use axum::{
     extract::{Extension, Path, Query},
@@ -25,7 +25,7 @@ use std::collections::HashMap;
 /// seconds; hbbs itself treats 30 seconds of silence as offline.
 const ONLINE_WINDOW_MS: u128 = 30_000;
 
-fn valid_user_name(name: &str) -> bool {
+pub(crate) fn valid_user_name(name: &str) -> bool {
     let n = name.chars().count();
     (1..=64).contains(&n)
         && name
@@ -58,28 +58,32 @@ pub(crate) async fn list_users(
     Query(paging): Query<Paging>,
     Query(params): Query<HashMap<String, String>>,
 ) -> ApiResult<Json<Value>> {
-    // Everybody else sees the users whose devices they may connect to; the desktop client
-    // marks such requests with `accessible`.
-    let viewer = if authed.user.is_admin {
-        None
-    } else if params.contains_key("accessible") {
-        Some(&authed.user)
+    // The desktop client asks with `accessible` for the users whose devices one may
+    // connect to; administrators see everybody there. Otherwise this is the management
+    // listing, limited to the users the caller administers.
+    let accessible = params.contains_key("accessible");
+    let (viewer, scope) = if accessible && !authed.grants.is_super() {
+        (Some(&authed.user), None)
     } else {
-        return Err(ApiError::admin_required());
+        let scope = authed
+            .grants
+            .user_sql(perm::USERS_VIEW, "yd_user")
+            .ok_or_else(ApiError::admin_required)?;
+        (None, Some(scope))
+    };
+    let param = |k: &str| params.get(k).map(|x| x.as_str());
+    let filter = UserFilter {
+        name: param("name"),
+        email: param("email"),
+        group_name: param("group_name"),
+        status: param("status").and_then(|x| x.parse().ok()),
+        admin_role_guid: param("admin_role_guid"),
+        control_role_guid: param("control_role_guid"),
+        viewer,
+        scope,
     };
     let (limit, offset) = paging.limit_offset();
-    let (total, users) = yd
-        .db
-        .list_users(
-            params.get("name").map(|x| x.as_str()),
-            params.get("email").map(|x| x.as_str()),
-            params.get("group_name").map(|x| x.as_str()),
-            params.get("status").and_then(|x| x.parse().ok()),
-            viewer,
-            limit,
-            offset,
-        )
-        .await?;
+    let (total, users) = yd.db.list_users(&filter, limit, offset).await?;
     let data: Vec<Value> = users.iter().map(user_payload).collect();
     Ok(Json(json!({ "total": total, "data": data })))
 }
@@ -97,7 +101,7 @@ struct CreateUserReq {
 }
 
 /// The user group named in a request; an empty name means the default one.
-async fn group_named(yd: &Yd, name: &str) -> ApiResult<i64> {
+pub(crate) async fn group_named(yd: &Yd, name: &str) -> ApiResult<i64> {
     let name = name.trim();
     if name.is_empty() {
         return Ok(DEFAULT_GROUP_ID);
@@ -115,8 +119,11 @@ pub(crate) async fn create_user(
     ClientIp(ip): ClientIp,
     body: RawBody,
 ) -> ApiResult<Json<Value>> {
-    authed.require_admin()?;
+    authed.grants.need(perm::USERS_CREATE)?;
     let req: CreateUserReq = body.json()?;
+    if req.is_admin == Some(true) {
+        authed.grants.need_super()?;
+    }
     let name = req.name.trim();
     if !valid_user_name(name) {
         return Err(ApiError::msg(
@@ -128,6 +135,9 @@ pub(crate) async fn create_user(
         return Err(ApiError::msg("This user name is taken"));
     }
     let group_id = group_named(&yd, req.group_name.as_deref().unwrap_or_default()).await?;
+    if !authed.grants.covers_user(perm::USERS_CREATE, None, group_id) {
+        return Err(ApiError::admin_required());
+    }
     let hash = auth::hash_password(&req.password).await?;
     let user = yd
         .db
@@ -167,9 +177,33 @@ pub(crate) async fn update_user(
     Path(guid): Path<String>,
     body: RawBody,
 ) -> ApiResult<Json<Value>> {
-    authed.require_admin()?;
     let req: UpdateUserReq = body.json()?;
     let user = target_user(&yd, &guid).await?;
+    let g = &authed.grants;
+    g.need_user(perm::USERS_VIEW, &user)?;
+    // The console sends every field; only those that change need the permission.
+    let differs = |new: &Option<String>, old: &str| new.as_deref().is_some_and(|x| x.trim() != old);
+    let old_role = user.control_role.clone().unwrap_or_default();
+    let old_group = user.group_name.clone().unwrap_or_default();
+    for (asked, p) in [
+        (differs(&req.display_name, &user.display_name), perm::USERS_EDIT_DISPLAY_NAME),
+        (differs(&req.email, &user.email), perm::USERS_EDIT_EMAIL),
+        (differs(&req.note, &user.note), perm::USERS_EDIT_NOTE),
+        (req.password.as_deref().is_some_and(|x| !x.is_empty()), perm::USERS_EDIT_PASSWORD),
+        (differs(&req.group_name, &old_group), perm::USERS_CHANGE_GROUP),
+        (
+            differs(&req.control_role, &old_role)
+                && !(old_role.is_empty() && req.control_role.as_deref() == Some("-")),
+            perm::USERS_CHANGE_CONTROL_ROLE,
+        ),
+    ] {
+        if asked {
+            g.need_user(p, &user)?;
+        }
+    }
+    if req.is_admin.is_some_and(|x| x != user.is_admin) {
+        g.need_super()?;
+    }
     if req.is_admin == Some(false) {
         keep_an_admin(&yd, &user).await?;
     }
@@ -181,7 +215,14 @@ pub(crate) async fn update_user(
         ..Default::default()
     };
     if let Some(name) = req.group_name.as_deref() {
-        patch.group_id = Some(group_named(&yd, name).await?);
+        let group_id = group_named(&yd, name).await?;
+        // Moving somebody out of reach is as far as a group administrator can go.
+        if group_id != user.group_id
+            && !g.covers_user(perm::USERS_CHANGE_GROUP, Some(user.id), group_id)
+        {
+            return Err(ApiError::admin_required());
+        }
+        patch.group_id = Some(group_id);
     }
     if let Some(name) = req.control_role.as_deref().map(|x| x.trim()) {
         patch.control_role_id = Some(if name.is_empty() || name == "-" {
@@ -218,8 +259,8 @@ pub(crate) async fn disable_user(
     ClientIp(ip): ClientIp,
     Path(guid): Path<String>,
 ) -> ApiResult<Response> {
-    authed.require_admin()?;
     let user = target_user(&yd, &guid).await?;
+    authed.grants.need_user(perm::USERS_ENABLE_DISABLE, &user)?;
     if user.id == authed.user.id {
         return Err(ApiError::msg("You cannot disable your own account"));
     }
@@ -245,8 +286,8 @@ pub(crate) async fn enable_user(
     ClientIp(ip): ClientIp,
     Path(guid): Path<String>,
 ) -> ApiResult<Response> {
-    authed.require_admin()?;
     let user = target_user(&yd, &guid).await?;
+    authed.grants.need_user(perm::USERS_ENABLE_DISABLE, &user)?;
     yd.db
         .update_user(
             user.id,
@@ -267,8 +308,8 @@ pub(crate) async fn delete_user(
     ClientIp(ip): ClientIp,
     Path(guid): Path<String>,
 ) -> ApiResult<Response> {
-    authed.require_admin()?;
     let user = target_user(&yd, &guid).await?;
+    authed.grants.need_user(perm::USERS_DELETE, &user)?;
     if user.id == authed.user.id {
         return Err(ApiError::msg("You cannot delete your own account"));
     }
@@ -341,10 +382,17 @@ pub(crate) async fn list_devices(
         device_username: params.get("device_username").cloned(),
         group_name: params.get("group_name").cloned(),
         device_group_name: params.get("device_group_name").cloned(),
-        // Everybody else sees the devices they own.
-        owner: (!authed.user.is_admin).then_some(authed.user.id),
         ..Default::default()
     };
+    let mut filter = filter;
+    // Who may not administer devices sees the ones they own.
+    match authed.grants.device_sql(perm::DEVICES_VIEW, "d", "u") {
+        Some(scope) if scope == "1" => {}
+        Some(scope) => filter.scope = Some(scope),
+        // A token works only through its permissions.
+        None if authed.api_token => return Err(ApiError::admin_required()),
+        None => filter.owner = Some(authed.user.id),
+    }
     let (limit, offset) = paging.limit_offset();
     let (total, devices) = yd.db.list_devices(&filter, limit, offset).await?;
     let mut data = Vec::with_capacity(devices.len());
@@ -403,8 +451,11 @@ async fn set_device_enabled(
     guid: &str,
     on: bool,
 ) -> ApiResult<Response> {
-    authed.require_admin()?;
     let device = target_device(yd, guid).await?;
+    authed
+        .grants
+        .need_device(&yd.db, perm::DEVICES_ENABLE_DISABLE, &device.id)
+        .await?;
     let status = if on { STATUS_NORMAL } else { STATUS_DISABLED };
     yd.db.set_peer_status(&device.id, status).await?;
     let op = if on { Op::EnableDevice } else { Op::DisableDevice };
@@ -443,8 +494,11 @@ pub(crate) async fn delete_device(
     ClientIp(ip): ClientIp,
     Path(guid): Path<String>,
 ) -> ApiResult<Response> {
-    authed.require_admin()?;
     let device = target_device(&yd, &guid).await?;
+    authed
+        .grants
+        .need_device(&yd.db, perm::DEVICES_DELETE, &device.id)
+        .await?;
     yd.db.delete_device(&device.id).await?;
     // A device that is still running registers again by itself, as a new entry.
     yd.pm.remove(&device.id).await;
@@ -460,8 +514,11 @@ pub(crate) async fn disconnect_device(
     ClientIp(ip): ClientIp,
     Path(guid): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    authed.require_admin()?;
     let device = target_device(&yd, &guid).await?;
+    authed
+        .grants
+        .need_device(&yd.db, perm::DEVICES_ENABLE_DISABLE, &device.id)
+        .await?;
     let count = audit::disconnect_device(&yd, &authed.user, &ip, &device.id).await?;
     log::info!(
         "{} asked device {} to end {count} connection(s)",
@@ -485,9 +542,15 @@ pub(crate) async fn assign_device(
     Path(guid): Path<String>,
     body: RawBody,
 ) -> ApiResult<Response> {
-    authed.require_admin()?;
     let req: AssignReq = body.json()?;
     let device = target_device(&yd, &guid).await?;
+    let needed = match req.r#type.as_str() {
+        "user_name" => perm::DEVICES_ASSIGN_TO_USER,
+        "device_group_name" => perm::DEVICES_CHANGE_GROUP,
+        "strategy_name" => perm::DEVICES_CHANGE_STRATEGY,
+        _ => perm::DEVICES_EDIT_INFO,
+    };
+    authed.grants.need_device(&yd.db, needed, &device.id).await?;
     let value = req.value.trim();
     match req.r#type.as_str() {
         "user_name" => {

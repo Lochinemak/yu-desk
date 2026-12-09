@@ -49,12 +49,17 @@ fn spawn_app(app: Router) -> String {
 }
 
 pub(super) async fn harness(oidc: Option<OidcConfig>) -> Harness {
+    harness_at(oidc, "").await
+}
+
+/// A server that knows its public address, as `PUBLIC_URL` sets it.
+pub(super) async fn harness_at(oidc: Option<OidcConfig>, public_url: &str) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("db.sqlite3").to_str().unwrap().to_owned();
     let pm = PeerMap::with_db(&db).await.unwrap();
     let cfg = Config {
         api_port: 0,
-        public_url: String::new(),
+        public_url: public_url.to_owned(),
         web_dir: dir.path().join("web"),
         oidc,
     };

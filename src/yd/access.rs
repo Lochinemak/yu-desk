@@ -40,6 +40,8 @@ pub(crate) struct Settings {
     pub(crate) require_login: bool,
     /// Devices without an owner or device group are for administrators only.
     pub(crate) admin_only_unassigned: bool,
+    /// Only devices deployed with an API token may register.
+    pub(crate) require_deploy: bool,
 }
 
 impl Db {
@@ -48,6 +50,7 @@ impl Db {
         Ok(Settings {
             require_login: on(self.meta(KEY_REQUIRE_LOGIN).await?),
             admin_only_unassigned: on(self.meta(KEY_ADMIN_ONLY_UNASSIGNED).await?),
+            require_deploy: self.deploy_required().await?,
         })
     }
 
@@ -59,7 +62,8 @@ impl Db {
             KEY_ADMIN_ONLY_UNASSIGNED,
             text(settings.admin_only_unassigned),
         )
-        .await
+        .await?;
+        self.set_deploy_required(settings.require_deploy).await
     }
 }
 
@@ -75,8 +79,20 @@ pub(crate) struct Grant {
 }
 
 /// Returns the grant, or the reason for the refusal in words for the user.
+#[cfg(test)]
 pub(crate) async fn check(yd: &Yd, token: &str, target_id: &str) -> Result<Grant, String> {
-    match decide(yd, token, target_id).await {
+    check_with(yd, token, target_id, "").await
+}
+
+/// Like `check`, for a request that may quote the code of a switch of sides the target
+/// granted.
+pub(crate) async fn check_with(
+    yd: &Yd,
+    token: &str,
+    target_id: &str,
+    switch_code: &str,
+) -> Result<Grant, String> {
+    match decide(yd, token, target_id, switch_code).await {
         Ok(Ok(grant)) => Ok(grant),
         Ok(Err((who, reason))) => {
             log::info!("Refused {who} a connection to {target_id}: {reason}");
@@ -92,7 +108,12 @@ pub(crate) async fn check(yd: &Yd, token: &str, target_id: &str) -> Result<Grant
 
 type Refusal = (String, &'static str);
 
-async fn decide(yd: &Yd, token: &str, target_id: &str) -> ResultType<Result<Grant, Refusal>> {
+async fn decide(
+    yd: &Yd,
+    token: &str,
+    target_id: &str,
+    switch_code: &str,
+) -> ResultType<Result<Grant, Refusal>> {
     let user: Option<User> = if token.is_empty() {
         None
     } else {
@@ -113,6 +134,20 @@ async fn decide(yd: &Yd, token: &str, target_id: &str) -> ResultType<Result<Gran
     let settings = yd.db.access_settings().await?;
     if target.disabled {
         return refuse(MSG_DISABLED);
+    }
+    // The device itself asked for the other side to take control: that is consent enough.
+    if yd.switch.granted(target_id, switch_code) {
+        log::info!("Putting {who} through to {target_id} to switch sides");
+        let audit_ref = user.map(|user| {
+            yd.live.new_ref(Controller {
+                user_id: user.id,
+                user_name: user.name,
+            })
+        });
+        return Ok(Ok(Grant {
+            permissions: None,
+            audit_ref,
+        }));
     }
     let Some(user) = user else {
         if settings.require_login {

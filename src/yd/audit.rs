@@ -15,7 +15,7 @@ use super::{
     },
     db::{Db, User},
     http::{ok_empty, ApiError, ApiResult, Authed, ClientIp, Paging, RawBody},
-    Yd,
+    perm, Yd,
 };
 use axum::{
     extract::{Extension, Path, Query},
@@ -594,7 +594,7 @@ pub(crate) async fn list(
     Query(paging): Query<Paging>,
     Query(params): Query<HashMap<String, String>>,
 ) -> ApiResult<Response> {
-    authed.require_admin()?;
+    authed.grants.need(perm::AUDITS_VIEW)?;
     let f = filter_of(&params);
     if params.get("format").map(|x| x.as_str()) == Some("csv") {
         let (_, _, table) = fetch(&yd.db, &kind, &f, MAX_EXPORT, 0, true).await?;
@@ -633,7 +633,7 @@ pub(crate) async fn disconnect(
     ClientIp(ip): ClientIp,
     Path((kind, guid)): Path<(String, String)>,
 ) -> ApiResult<Response> {
-    authed.require_admin()?;
+    authed.grants.need(perm::AUDITS_EDIT)?;
     if kind != "conn" {
         return Err(ApiError::status(StatusCode::NOT_FOUND, "Not found"));
     }
@@ -696,7 +696,7 @@ pub(crate) async fn get_settings(
     Extension(yd): Extension<Yd>,
     authed: Authed,
 ) -> ApiResult<Json<Value>> {
-    authed.require_admin()?;
+    authed.grants.need_super()?;
     let days = yd.db.audit_retention_days().await?.unwrap_or(0);
     Ok(Json(json!({ "retention_days": days })))
 }
@@ -713,7 +713,7 @@ pub(crate) async fn put_settings(
     ClientIp(ip): ClientIp,
     body: RawBody,
 ) -> ApiResult<Json<Value>> {
-    authed.require_admin()?;
+    authed.grants.need_super()?;
     let req: SettingsReq = body.json()?;
     if let Some(days) = req.retention_days {
         if !(0..=36500).contains(&days) {

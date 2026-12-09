@@ -1,8 +1,10 @@
 use super::{
     auth,
     config::SESSION_TTL_SECS,
-    db::{NewSession, User, UserPatch, STATUS_NORMAL},
+    db::{NewSession, User, UserPatch, STATUS_NORMAL, STATUS_UNVERIFIED},
     http::{auth_body, ok_empty, user_payload, ApiError, ApiResult, Authed, ClientIp, RawBody},
+    mail,
+    tfa::{self, Method, PendingLogin},
     Yd,
 };
 use axum::{extract::Extension, response::Response, Json};
@@ -47,6 +49,22 @@ impl Yd {
         auth_type: &str,
         ip: &str,
     ) -> ApiResult<String> {
+        self.issue_login(user, device_id, device_uuid, device_info, auth_type, ip, false)
+            .await
+    }
+
+    /// Like `issue_session`; a `restricted` login may only set up two-factor sign-in.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn issue_login(
+        &self,
+        user: &User,
+        device_id: &str,
+        device_uuid: &str,
+        device_info: &Value,
+        auth_type: &str,
+        ip: &str,
+        restricted: bool,
+    ) -> ApiResult<String> {
         let token = auth::random_token(32);
         let verified = self.device_verified(device_id, device_uuid).await;
         let info = if device_info.is_object() {
@@ -65,6 +83,7 @@ impl Yd {
                     auth_type,
                     ip,
                     ttl_secs: SESSION_TTL_SECS,
+                    restricted,
                 },
             )
             .await?;
@@ -112,6 +131,56 @@ struct LoginReq {
     r#type: Option<String>,
     #[serde(rename = "deviceInfo")]
     device_info: Value,
+    /// The second step: the code, and the `secret` the first step answered with.
+    #[serde(rename = "verificationCode")]
+    verification_code: Option<String>,
+    #[serde(rename = "tfaCode")]
+    tfa_code: Option<String>,
+    secret: Option<String>,
+}
+
+impl LoginReq {
+    /// The web console signs in without a device.
+    fn from_console(&self) -> bool {
+        self.id.as_deref().unwrap_or_default().is_empty()
+            && self.device_info.get("type").and_then(|x| x.as_str()) == Some("browser")
+    }
+}
+
+/// Second codes a user may get wrong in a while, however many times they start over.
+const MAX_CODE_FAILS: u32 = 10;
+
+/// Asks for the second code. The client shows a field for an authenticator code when
+/// `tfa_type` is `tfa_check`, for an emailed one otherwise.
+fn check_body(tfa_type: &str, secret: &str, user: &User) -> Value {
+    json!({
+        "type": "email_check",
+        "tfa_type": tfa_type,
+        "secret": secret,
+        "user": user_payload(user),
+    })
+}
+
+/// Signs the user in once every step is done.
+async fn finish(
+    yd: &Yd,
+    user: &User,
+    device_id: &str,
+    device_uuid: &str,
+    device_info: &Value,
+    console: bool,
+    ip: &str,
+) -> ApiResult<Json<Value>> {
+    // Required but not set up yet: the console may do that and nothing else, the desktop
+    // client not even that.
+    let restricted = user.totp_enforced && !user.totp_enabled;
+    if restricted && !console {
+        return Err(ApiError::msg(tfa::MSG_SETUP_REQUIRED));
+    }
+    let token = yd
+        .issue_login(user, device_id, device_uuid, device_info, "account", ip, restricted)
+        .await?;
+    Ok(Json(auth_body(&token, user)))
 }
 
 pub(crate) async fn login(
@@ -120,12 +189,16 @@ pub(crate) async fn login(
     body: RawBody,
 ) -> ApiResult<Json<Value>> {
     let req: LoginReq = body.json()?;
-    let username = req.username.unwrap_or_default().trim().to_owned();
-    let password = req.password.unwrap_or_default();
     match req.r#type.as_deref() {
-        None | Some("") | Some("account") => {}
-        Some(_) => return Err(ApiError::msg("This login method is not supported")),
+        None | Some("") | Some("account") => password_step(&yd, req, &ip).await,
+        Some("email_code") | Some("tfa_code") => code_step(&yd, req, &ip).await,
+        Some(_) => Err(ApiError::msg("This login method is not supported")),
     }
+}
+
+async fn password_step(yd: &Yd, req: LoginReq, ip: &str) -> ApiResult<Json<Value>> {
+    let username = req.username.clone().unwrap_or_default().trim().to_owned();
+    let password = req.password.clone().unwrap_or_default();
     if username.is_empty() || password.is_empty() {
         return Err(ApiError::msg("Wrong credentials"));
     }
@@ -151,25 +224,107 @@ pub(crate) async fn login(
             return Err(ApiError::msg("Wrong credentials"));
         }
     };
+    if user.status == STATUS_UNVERIFIED {
+        return Err(ApiError::msg(
+            "This account is not activated yet. Use the link in the invitation email.",
+        ));
+    }
     if user.status != STATUS_NORMAL {
         return Err(ApiError::msg("This account is disabled"));
     }
     yd.limiter.reset(&user_key);
-    let token = yd
-        .issue_session(
-            &user,
-            req.id.as_deref().unwrap_or_default(),
-            req.uuid.as_deref().unwrap_or_default(),
+    let console = req.from_console();
+    let device_id = req.id.as_deref().unwrap_or_default();
+    let device_uuid = req.uuid.as_deref().unwrap_or_default();
+    let pending = |method| {
+        yd.tfa.start(PendingLogin::new(
+            user.id,
+            method,
+            device_id,
+            device_uuid,
             &req.device_info,
-            "account",
-            &ip,
-        )
-        .await?;
-    Ok(Json(auth_body(&token, &user)))
+            console,
+        ))
+    };
+    if user.totp_enabled {
+        let secret = pending(Method::App);
+        return Ok(Json(check_body("tfa_check", &secret, &user)));
+    }
+    if user.email_verification {
+        if user.email.is_empty() || !mail::configured(yd).await? {
+            return Err(ApiError::msg(
+                "This account signs in with an emailed code, but the server cannot send email. \
+                 Ask your administrator.",
+            ));
+        }
+        let hash = tfa::send_email_code(yd, &user).await?;
+        let secret = pending(Method::Email(hash));
+        return Ok(Json(check_body("email_check", &secret, &user)));
+    }
+    finish(yd, &user, device_id, device_uuid, &req.device_info, console, ip).await
 }
 
-pub(crate) async fn current_user(authed: Authed) -> Json<Value> {
-    Json(user_payload(&authed.user))
+async fn code_step(yd: &Yd, req: LoginReq, ip: &str) -> ApiResult<Json<Value>> {
+    let secret = req.secret.clone().unwrap_or_default();
+    let code = req
+        .tfa_code
+        .clone()
+        .filter(|x| !x.trim().is_empty())
+        .or_else(|| req.verification_code.clone())
+        .unwrap_or_default();
+    let Some(pending) = yd.tfa.take(&secret) else {
+        return Err(ApiError::msg(tfa::MSG_EXPIRED));
+    };
+    let Some(user) = yd.db.user_by_id(pending.user_id).await? else {
+        return Err(ApiError::msg(tfa::MSG_EXPIRED));
+    };
+    let username = req.username.as_deref().unwrap_or_default().trim();
+    if !username.is_empty() && !username.eq_ignore_ascii_case(&user.name) && username != user.name {
+        return Err(ApiError::msg(tfa::MSG_EXPIRED));
+    }
+    if user.status != STATUS_NORMAL {
+        return Err(ApiError::msg("This account is disabled"));
+    }
+    let key = format!("tfa-login:{}", user.id);
+    if yd.limiter.blocked(&key, MAX_CODE_FAILS, LOGIN_WINDOW) {
+        return Err(ApiError::msg("Too many attempts, please try again later"));
+    }
+    let ok = match &pending.method {
+        Method::App => tfa::verify_user_code(&yd.db, &user, &code, pending.console).await?,
+        Method::Email(hash) => tfa::code_hash(&code) == *hash,
+    };
+    if !ok {
+        yd.limiter.hit(&key, MAX_CODE_FAILS, LOGIN_WINDOW);
+        log::warn!("Wrong second code for {} from {ip}", user.name);
+        if !yd.tfa.wrong_code(&secret, pending) {
+            return Err(ApiError::msg("Too many wrong codes, please sign in again"));
+        }
+        return Err(ApiError::msg(tfa::MSG_WRONG_CODE));
+    }
+    yd.limiter.reset(&key);
+    finish(
+        yd,
+        &user,
+        &pending.device_id,
+        &pending.device_uuid,
+        &pending.device_info,
+        pending.console,
+        ip,
+    )
+    .await
+}
+
+/// The client reads the user; the web console also what the caller may administer and
+/// whether they still have to set up two-factor sign-in.
+pub(crate) async fn current_user(
+    Extension(yd): Extension<Yd>,
+    authed: Authed,
+) -> ApiResult<Json<Value>> {
+    let mut out = user_payload(&authed.user);
+    out["permissions"] = json!(authed.grants.list());
+    out["tfa_required"] = json!(authed.restricted);
+    out["smtp"] = json!(mail::configured(&yd).await?);
+    Ok(Json(out))
 }
 
 pub(crate) async fn logout(

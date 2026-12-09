@@ -308,6 +308,14 @@ impl Db {
         Ok((total, out))
     }
 
+    pub(crate) async fn shared_ab_by_name(&self, name: &str) -> ResultType<Option<Ab>> {
+        let sql = format!("{AB_SELECT} where a.personal = 0 and a.name = ? collate nocase limit 1");
+        Ok(sqlx::query_as::<_, Ab>(&sql)
+            .bind(name)
+            .fetch_optional(&self.pool)
+            .await?)
+    }
+
     pub(crate) async fn shared_ab_name_taken(&self, name: &str, except: i64) -> ResultType<bool> {
         Ok(sqlx::query(
             "select 1 from yd_ab where personal = 0 and name = ? collate nocase and id != ? limit 1",

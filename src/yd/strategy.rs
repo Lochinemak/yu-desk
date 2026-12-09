@@ -12,7 +12,7 @@ use super::{
     audit::{self, Op},
     db::Db,
     http::{ok_empty, ApiError, ApiResult, Authed, ClientIp, RawBody},
-    Yd,
+    perm, Yd,
 };
 use crate::common::now;
 use axum::{
@@ -432,7 +432,7 @@ async fn target(yd: &Yd, guid: &str) -> ApiResult<Strategy> {
 
 /// All strategies, as a plain list: that is what the admin script reads.
 pub(crate) async fn list(Extension(yd): Extension<Yd>, authed: Authed) -> ApiResult<Json<Value>> {
-    authed.require_admin()?;
+    authed.grants.need(perm::STRATEGIES_VIEW)?;
     let default = yd.db.default_strategy_id().await?;
     let mut out = Vec::new();
     for s in yd.db.list_strategies().await? {
@@ -446,7 +446,7 @@ pub(crate) async fn get(
     authed: Authed,
     Path(guid): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    authed.require_admin()?;
+    authed.grants.need(perm::STRATEGIES_VIEW)?;
     let s = target(&yd, &guid).await?;
     let default = yd.db.default_strategy_id().await?;
     Ok(Json(payload(&yd, &s, default).await?))
@@ -468,7 +468,7 @@ pub(crate) async fn create(
     ClientIp(ip): ClientIp,
     body: RawBody,
 ) -> ApiResult<Json<Value>> {
-    authed.require_admin()?;
+    authed.grants.need(perm::STRATEGIES_EDIT)?;
     let req: StrategyReq = body.json()?;
     let name = checked_name(req.name.as_deref().unwrap_or_default())?;
     let options = match &req.options {
@@ -502,7 +502,7 @@ pub(crate) async fn update(
     Path(guid): Path<String>,
     body: RawBody,
 ) -> ApiResult<Response> {
-    authed.require_admin()?;
+    authed.grants.need(perm::STRATEGIES_EDIT)?;
     let req: StrategyReq = body.json()?;
     let mut s = target(&yd, &guid).await?;
     if let Some(name) = req.name.as_deref() {
@@ -544,7 +544,7 @@ pub(crate) async fn set_status(
     Path(guid): Path<String>,
     body: RawBody,
 ) -> ApiResult<Response> {
-    authed.require_admin()?;
+    authed.grants.need(perm::STRATEGIES_EDIT)?;
     let enabled = match body.json::<Value>()? {
         Value::Bool(b) => b,
         Value::Number(n) => n.as_i64() != Some(0),
@@ -571,7 +571,7 @@ pub(crate) async fn delete(
     ClientIp(ip): ClientIp,
     Path(guid): Path<String>,
 ) -> ApiResult<Response> {
-    authed.require_admin()?;
+    authed.grants.need(perm::STRATEGIES_EDIT)?;
     let s = target(&yd, &guid).await?;
     yd.db.delete_strategy(s.id).await?;
     audit::console(&yd, &authed.user, &ip, Op::DeleteStrategy, &s.name, json!({})).await;
@@ -598,7 +598,7 @@ pub(crate) async fn assign(
     ClientIp(ip): ClientIp,
     body: RawBody,
 ) -> ApiResult<Response> {
-    authed.require_admin()?;
+    authed.grants.need(perm::STRATEGIES_EDIT)?;
     let req: AssignReq = body.json()?;
     let strategy = match req.strategy.as_deref().map(str::trim) {
         Some(guid) if !guid.is_empty() => Some(target(&yd, guid).await?),
@@ -612,6 +612,10 @@ pub(crate) async fn assign(
             .peer_id_of(x.trim())
             .await?
             .ok_or_else(|| ApiError::msg(format!("Device {x} not found")))?;
+        authed
+            .grants
+            .need_device(&yd.db, perm::DEVICES_CHANGE_STRATEGY, &id)
+            .await?;
         devices.push(id);
     }
     let mut users = Vec::new();
@@ -620,9 +624,14 @@ pub(crate) async fn assign(
             Some(u) => Some(u),
             None => yd.db.user_by_name(x.trim()).await?,
         };
-        users.push(user.ok_or_else(|| ApiError::msg(format!("User {x} not found")))?.id);
+        let user = user.ok_or_else(|| ApiError::msg(format!("User {x} not found")))?;
+        authed.grants.need_user(perm::USERS_CHANGE_STRATEGY, &user)?;
+        users.push(user.id);
     }
     let mut groups = Vec::new();
+    if !req.groups.is_empty() {
+        authed.grants.need(perm::DEVICE_GROUPS_CHANGE_STRATEGY)?;
+    }
     for x in &req.groups {
         let group = match yd.db.device_group_by_guid(x.trim()).await? {
             Some(g) => Some(g),
@@ -705,7 +714,7 @@ pub(crate) fn known_options() -> Value {
 }
 
 pub(crate) async fn options_catalog(authed: Authed) -> ApiResult<Json<Value>> {
-    authed.require_admin()?;
+    authed.grants.need(perm::STRATEGIES_VIEW)?;
     Ok(Json(json!({ "known": known_options(), "blocked": BLOCKED })))
 }
 

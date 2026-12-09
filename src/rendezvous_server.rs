@@ -13,7 +13,7 @@ use hbb_common::{
     log,
     protobuf::{Message as _, MessageField},
     rendezvous_proto::{
-        register_pk_response::Result::{TOO_FREQUENT, UUID_MISMATCH},
+        register_pk_response::Result::{NOT_DEPLOYED, SERVER_ERROR, TOO_FREQUENT, UUID_MISMATCH},
         *,
     },
     tcp::FramedStream,
@@ -477,6 +477,15 @@ impl RendezvousServer {
                     } else if !self.check_ip_blocker(&ip, &id).await {
                         return send_rk_res(socket, addr, TOO_FREQUENT).await;
                     }
+                    match crate::yd::deploy::may_register(&self.yd, &id, &rk.uuid).await {
+                        crate::yd::deploy::Registration::Allowed => {}
+                        crate::yd::deploy::Registration::NotDeployed => {
+                            return send_rk_res(socket, addr, NOT_DEPLOYED).await;
+                        }
+                        crate::yd::deploy::Registration::Failed => {
+                            return send_rk_res(socket, addr, SERVER_ERROR).await;
+                        }
+                    }
                     let peer = self.pm.get_or(&id).await;
                     let (changed, ip_changed) = {
                         let peer = peer.read().await;
@@ -625,7 +634,7 @@ impl RendezvousServer {
                         );
                         return false;
                     }
-                    let grant = match crate::yd::access::check(&self.yd, &rf.token, &rf.id).await {
+                    let grant = match crate::yd::access::check_with(&self.yd, &rf.token, &rf.id, &rf.switch_code).await {
                         Ok(grant) => grant,
                         Err(reason) => {
                             let mut msg_out = RendezvousMessage::new();
@@ -881,7 +890,7 @@ impl RendezvousServer {
                 return Ok((msg_out, None));
             }
             
-            let grant = match crate::yd::access::check(&self.yd, &ph.token, &id).await {
+            let grant = match crate::yd::access::check_with(&self.yd, &ph.token, &id, &ph.switch_code).await {
                 Ok(grant) => grant,
                 Err(reason) => {
                     let mut msg_out = RendezvousMessage::new();

@@ -204,7 +204,7 @@ async fn who_is_put_through() {
         .await;
     assert_eq!(
         settings,
-        json!({ "require_login": false, "admin_only_unassigned": true })
+        json!({ "require_login": false, "admin_only_unassigned": true, "require_deploy": false })
     );
     assert!(h.refusal("", "100000001").await.contains("administrators"));
     assert!(h.refusal(&bob, "100000001").await.contains("administrators"));
@@ -219,7 +219,7 @@ async fn who_is_put_through() {
     h.allowed(&bob, "100000001").await;
     assert_eq!(
         h.listed("/api/settings/access", &admin).await,
-        json!({ "require_login": true, "admin_only_unassigned": false })
+        json!({ "require_login": true, "admin_only_unassigned": false, "require_deploy": false })
     );
     let (_, res) = h
         .json(Method::GET, "/api/settings/access", &bob, None)

@@ -90,7 +90,14 @@ pub(crate) struct ControlRole {
     pub(crate) name: String,
     pub(crate) note: String,
     pub(crate) permissions: i64,
+    /// A disabled role applies to nobody.
+    pub(crate) enabled: bool,
+    /// Users holding it themselves, not through their group.
+    pub(crate) users: i64,
 }
+
+const ROLE_COLUMNS: &str = "id, guid, name, note, permissions, enabled, \
+     (select count(*) from yd_user u where u.control_role_id = yd_control_role.id) as users";
 
 /// What is known about a device when somebody asks to connect to it.
 #[derive(Clone, Debug)]
@@ -492,19 +499,50 @@ impl Db {
 
     // -------------------------------------------------------- control roles
 
-    pub(crate) async fn list_control_roles(&self) -> ResultType<Vec<ControlRole>> {
-        Ok(sqlx::query_as::<_, ControlRole>(
-            "select id, guid, name, note, permissions from yd_control_role \
-             order by name collate nocase",
-        )
-        .fetch_all(&self.pool)
-        .await?)
+    pub(crate) async fn list_control_roles(
+        &self,
+        name: Option<&str>,
+        enabled: Option<bool>,
+        limit: i64,
+        offset: i64,
+    ) -> ResultType<(i64, Vec<ControlRole>)> {
+        let mut wheres = Vec::new();
+        let mut binds = Vec::new();
+        if let Some(name) = name {
+            super::db::text_filter("name", name, &mut wheres, &mut binds);
+        }
+        if let Some(on) = enabled {
+            wheres.push(format!("enabled = {}", on as i64));
+        }
+        let cond = super::db::where_clause(&wheres);
+        let count_sql = format!("select count(*) from yd_control_role{cond}");
+        let mut q = sqlx::query(&count_sql);
+        for b in &binds {
+            q = q.bind(b.as_str());
+        }
+        let total = q.fetch_one(&self.pool).await?.get::<i64, _>(0);
+        let sql = format!(
+            "select {ROLE_COLUMNS} from yd_control_role{cond} \
+             order by name collate nocase limit ? offset ?"
+        );
+        let mut q = sqlx::query_as::<_, ControlRole>(&sql);
+        for b in &binds {
+            q = q.bind(b.as_str());
+        }
+        Ok((total, q.bind(limit).bind(offset).fetch_all(&self.pool).await?))
+    }
+
+    pub(crate) async fn set_control_role_enabled(&self, id: i64, on: bool) -> ResultType<()> {
+        sqlx::query("update yd_control_role set enabled = ? where id = ?")
+            .bind(on)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     async fn control_role_where(&self, cond: &str, value: &str) -> ResultType<Option<ControlRole>> {
-        let sql = format!(
-            "select id, guid, name, note, permissions from yd_control_role where {cond} limit 1"
-        );
+        let sql = format!("select {ROLE_COLUMNS} from yd_control_role where {cond} limit 1");
         Ok(sqlx::query_as::<_, ControlRole>(&sql)
             .bind(value)
             .fetch_optional(&self.pool)
@@ -574,7 +612,7 @@ impl Db {
     /// their own control role, or else of their group's. `None` when neither has one.
     pub(crate) async fn control_permissions(&self, user: &User) -> ResultType<Option<i64>> {
         Ok(sqlx::query(
-            "select r.permissions from yd_control_role r where r.id = coalesce(?, \
+            "select r.permissions from yd_control_role r where r.enabled = 1 and r.id = coalesce(?, \
              (select g.control_role_id from yd_user_group g where g.id = ?))",
         )
         .bind(user.control_role_id)

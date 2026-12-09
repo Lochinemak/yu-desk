@@ -6,8 +6,9 @@ use super::{
 };
 use hbb_common::{bail, tokio, ResultType};
 
-/// Sets the password of `name` and re-enables the account. On a database without any user it
-/// creates `name` as the first administrator instead.
+/// Sets the password of `name`, re-enables the account and turns off its two-factor sign-in,
+/// so that somebody who lost their phone can get in again. On a database without any user
+/// it creates `name` as the first administrator instead.
 /// Works on the database in the current directory (or `DB_URL`), like hbbs does.
 #[tokio::main(flavor = "current_thread")]
 pub async fn set_password(name: &str, password: &str) -> ResultType<String> {
@@ -27,13 +28,18 @@ pub async fn set_password(name: &str, password: &str) -> ResultType<String> {
                 UserPatch {
                     password_hash: Some(hash),
                     status: Some(STATUS_NORMAL),
+                    email_verification: Some(false),
                     ..Default::default()
                 },
             )
             .await?;
+            db.clear_totp(user.id).await?;
             // Whoever knew the old password is signed out.
             db.delete_user_sessions(user.id, None).await?;
-            Ok(format!("Password of {} updated", user.name))
+            Ok(format!(
+                "Password of {} updated; two-factor sign-in is off until they set it up again",
+                user.name
+            ))
         }
         None if db.user_count().await? == 0 => {
             let user = db

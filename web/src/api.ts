@@ -14,6 +14,83 @@ export interface User {
   group_name: string
   control_role: string
   strategy_name: string
+  admin_roles: string[]
+  tfa_enabled: boolean
+  tfa_enforced: boolean
+  info: { email_verification: boolean }
+  /** Only for the signed-in user: what they may administer. */
+  permissions?: number[]
+  /** Only for the signed-in user: the login may do nothing but set up two-factor sign-in. */
+  tfa_required?: boolean
+  /** Only for the signed-in user: whether the server can send email. */
+  smtp?: boolean
+}
+
+/** Administrative permissions, as the server and `res/admin-roles.py` number them. */
+export const P = {
+  usersView: 0x0101,
+  usersCreate: 0x0103,
+  usersInvite: 0x0104,
+  usersDelete: 0x0105,
+  usersEnableDisable: 0x0106,
+  usersManage2fa: 0x010a,
+  usersForceLogout: 0x010b,
+  devicesView: 0x0201,
+  devicesEnableDisable: 0x0203,
+  devicesDelete: 0x0204,
+  devicesEditInfo: 0x0205,
+  devicesAssign: 0x0206,
+  devicesChangeGroup: 0x0207,
+  userGroupsView: 0x0301,
+  deviceGroupsView: 0x0401,
+  auditsView: 0x0501,
+  strategiesView: 0x0601,
+  controlRolesView: 0x0801,
+} as const
+
+export function can(user: User, permission: number): boolean {
+  return user.is_admin || (user.permissions ?? []).includes(permission)
+}
+
+export interface AdminRole {
+  guid: string
+  name: string
+  note: string
+  /** 1 everybody, 2 the holder's own account and devices, 3 some groups. */
+  type: number
+  permissions: number[]
+  user_groups: string[]
+  device_groups: string[]
+  unassigned: boolean
+  users: string[]
+}
+
+export interface PermissionInfo {
+  id: number
+  name: string
+  /** Whether an administrator role can grant it; the others are for API tokens. */
+  role: boolean
+}
+
+export interface ApiToken {
+  guid: string
+  name: string
+  user_name: string
+  permissions: number[]
+  created_at: number
+  expires_at: number | null
+  last_used_at: number | null
+  /** Only right after it was created. */
+  token?: string
+}
+
+export interface SmtpSettings {
+  host: string
+  port: number
+  security: string
+  username: string
+  has_password: boolean
+  from: string
 }
 
 export interface Device {
@@ -100,6 +177,8 @@ export interface ControlRole {
   guid: string
   name: string
   note: string
+  /** 1 in use, 0 disabled. */
+  status: number
   /** `true` allows, `false` forbids, absent leaves it to the device's own settings. */
   permissions: Record<string, boolean>
 }
@@ -120,6 +199,7 @@ export interface Strategy {
 export interface AccessSettings {
   require_login: boolean
   admin_only_unassigned: boolean
+  require_deploy: boolean
 }
 
 export interface Page<T> {
@@ -197,19 +277,57 @@ export async function listAll<T>(path: string): Promise<T[]> {
 }
 
 interface AuthBody {
-  access_token: string
+  type?: string
+  access_token?: string
+  tfa_type?: string
+  secret?: string
   user: User
 }
 
-export async function login(username: string, password: string): Promise<User> {
+/** A sign-in that waits for its second code. */
+export interface SecondStep {
+  username: string
+  secret: string
+  /** `tfa_check` for a code from an app, `email_check` for one sent by email. */
+  kind: string
+  email: string
+}
+
+async function signedIn(body: AuthBody): Promise<User> {
+  setToken(body.access_token ?? '')
+  // The answer to a login carries the plain user; the console also needs its permissions.
+  return api<User>('POST', '/api/currentUser', {})
+}
+
+/** Returns the user, or what the second step needs. */
+export async function login(username: string, password: string): Promise<User | SecondStep> {
   const body = await api<AuthBody>('POST', '/api/login', {
     username,
     password,
     type: 'account',
     deviceInfo: browserInfo(),
   })
-  setToken(body.access_token)
-  return body.user
+  if (body.type === 'email_check') {
+    return {
+      username,
+      secret: body.secret ?? '',
+      kind: body.tfa_type || 'email_check',
+      email: body.user?.email ?? '',
+    }
+  }
+  return signedIn(body)
+}
+
+export async function loginWithCode(step: SecondStep, code: string): Promise<User> {
+  const body = await api<AuthBody>('POST', '/api/login', {
+    username: step.username,
+    secret: step.secret,
+    verificationCode: code,
+    tfaCode: step.kind === 'tfa_check' ? code : undefined,
+    type: 'email_code',
+    deviceInfo: browserInfo(),
+  })
+  return signedIn(body)
 }
 
 export async function logout() {
@@ -261,6 +379,5 @@ export async function finishSingleSignOn(): Promise<User | null> {
     'GET',
     `/api/oidc/auth-query?code=${encodeURIComponent(code)}&id=&uuid=`,
   )
-  setToken(body.access_token)
-  return body.user
+  return signedIn(body)
 }

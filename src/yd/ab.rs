@@ -150,6 +150,55 @@ fn clean_tags(tags: Vec<String>) -> Vec<String> {
     out
 }
 
+/// The address book `rustdesk --assign --address_book_name` names: the caller's own for
+/// the name the client gives it, otherwise a shared one they may write to.
+pub(crate) async fn writable_by_name(yd: &Yd, user: &User, name: &str) -> ApiResult<Ab> {
+    let ab = if name == RESERVED_NAMES[0] {
+        yd.db.personal_ab(user.id).await?
+    } else {
+        yd.db.shared_ab_by_name(name).await?.ok_or_else(not_found)?
+    };
+    let level = level_of(yd, user, &ab).await?;
+    if level < RULE_READ {
+        return Err(not_found());
+    }
+    if level < RULE_WRITE {
+        return Err(read_only());
+    }
+    Ok(ab)
+}
+
+/// Adds the device to the address book, or updates its entry there.
+pub(crate) async fn put_entry(
+    yd: &Yd,
+    ab: &Ab,
+    id: &str,
+    alias: Option<&str>,
+    tag: Option<&str>,
+    password: Option<&str>,
+    note: Option<&str>,
+) -> ApiResult<()> {
+    let patch = AbPeerPatch {
+        alias: alias.map(|x| clip(x, 100)),
+        // A personal address book keeps password hashes, which only the client can make.
+        password: if ab.personal {
+            None
+        } else {
+            password.filter(|x| x.chars().count() <= 255).map(|x| x.to_owned())
+        },
+        note: note.map(|x| clip(x, 300)),
+        tags: tag.map(|x| clean_tags(vec![x.to_owned()])),
+        ..Default::default()
+    };
+    if yd.db.update_ab_peer(ab.id, id, &patch).await? {
+        return Ok(());
+    }
+    match yd.db.add_ab_peer(ab.id, id, &patch, MAX_PEERS).await? {
+        Added::Full => Err(ApiError::msg("exceed_max_devices")),
+        _ => Ok(()),
+    }
+}
+
 fn valid_peer_id(id: &str) -> bool {
     // Not only ids of this server: an entry may be `id@other-server` or an address.
     let n = id.chars().count();

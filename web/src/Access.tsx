@@ -136,6 +136,19 @@ export function Access() {
           />
           {t('adminOnlyUnassigned')}
         </label>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={data.settings.require_deploy}
+            onChange={(e) => {
+              const value = e.target.checked
+              if (value && !confirm(t('requireDeployConfirm'))) return
+              void act(() => api('PUT', '/api/settings/access', { require_deploy: value }))
+            }}
+          />
+          {t('requireDeploy')}
+        </label>
+        <p className="muted small">{t('requireDeployHint')}</p>
       </div>
 
       <div className="toolbar">
@@ -257,6 +270,7 @@ export function Access() {
                 <th>{t('name')}</th>
                 <th>{t('roleAllows')}</th>
                 <th>{t('roleDenies')}</th>
+                <th>{t('status')}</th>
                 <th>{t('note')}</th>
                 <th>{t('actions')}</th>
               </tr>
@@ -272,10 +286,28 @@ export function Access() {
                     <td>{role.name}</td>
                     <td className="wrap">{list(true)}</td>
                     <td className="wrap">{list(false)}</td>
+                    <td>
+                      <span className={role.status === 1 ? 'badge on' : 'badge'}>
+                        {role.status === 1 ? t('strategyOn') : t('strategyOff')}
+                      </span>
+                    </td>
                     <td>{role.note}</td>
                     <td className="row-actions">
                       <button type="button" onClick={() => setDialog({ kind: 'role', role })}>
                         {t('edit')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void act(() =>
+                            api('PUT', '/api/control-roles/enable', {
+                              guids: [role.guid],
+                              disable: role.status === 1,
+                            }),
+                          )
+                        }
+                      >
+                        {role.status === 1 ? t('disable') : t('enable')}
                       </button>
                       <button
                         type="button"

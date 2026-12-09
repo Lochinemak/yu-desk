@@ -35,10 +35,13 @@ impl Drop for Server {
 /// hbbs takes the two ports below its own and the one two above, so all must be free.
 /// Candidates are taken from below the range the system hands out to outgoing connections,
 /// so that nothing else is likely to grab one between this check and hbbs binding it.
-fn free_base_port(attempt: u32) -> Option<u16> {
+/// Each call draws a new candidate: tests in the same process must not race for one port.
+fn free_base_port() -> Option<u16> {
+    static DRAWS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let draw = DRAWS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let seed = std::process::id()
         .wrapping_mul(2_654_435_761)
-        .wrapping_add(attempt.wrapping_mul(7919));
+        .wrapping_add(draw.wrapping_mul(7919));
     let port = 10_000 + (seed % 20_000) as u16;
     let tcp_free = [port - 2, port - 1, port, port + 2]
         .iter()
@@ -80,8 +83,8 @@ async fn try_start(port: u16) -> Option<Server> {
 }
 
 async fn start_server() -> Server {
-    for attempt in 0..20 {
-        let Some(port) = free_base_port(attempt) else {
+    for _ in 0..20 {
+        let Some(port) = free_base_port() else {
             continue;
         };
         if let Some(server) = try_start(port).await {
@@ -597,4 +600,50 @@ async fn only_those_allowed_are_put_through() {
         }
         other => panic!("unexpected {other:?}"),
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deployment_is_enforced_on_registration() {
+    use reqwest::Method;
+    use serde_json::json;
+
+    let server = start_server().await;
+    let addr: SocketAddr = format!("127.0.0.1:{}", server.port).parse().unwrap();
+    let api = Api {
+        base: format!("http://127.0.0.1:{}", server.port - 2),
+        http: reqwest::Client::new(),
+    };
+    let known = b"registered-before";
+    assert_eq!(udp_register(addr, "500000001", known).await, RkResult::OK);
+    let admin = api.login("admin", ADMIN_PASSWORD).await;
+    api.call(Method::PUT, "/api/settings/access", &admin, json!({ "require_deploy": true }))
+        .await;
+
+    // Devices registered before keep working; new ones are told to deploy first.
+    assert_eq!(udp_register(addr, "500000001", known).await, RkResult::OK);
+    let fresh = b"never-deployed";
+    assert_eq!(udp_register(addr, "500000002", fresh).await, RkResult::NOT_DEPLOYED);
+
+    // `rustdesk --deploy --token <token>`, with a token made for it.
+    let token = api
+        .call(
+            Method::POST,
+            "/api/tokens",
+            &admin,
+            json!({ "name": "deploy", "permissions": [0x0209] }),
+        )
+        .await["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let res = api
+        .call(
+            Method::POST,
+            "/api/devices/deploy",
+            &token,
+            json!({ "id": "500000002", "uuid": base64::encode(fresh), "pk": base64::encode([1u8; 32]) }),
+        )
+        .await;
+    assert_eq!(res["result"], "OK");
+    assert_eq!(udp_register(addr, "500000002", fresh).await, RkResult::OK);
 }

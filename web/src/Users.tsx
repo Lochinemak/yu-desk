@@ -1,14 +1,23 @@
 import { useState } from 'react'
 import { RoleSelect } from './Access'
-import { api, listAll, type ControlRole, type User, type UserGroup } from './api'
+import { api, can, listAll, P, type ControlRole, type User, type UserGroup } from './api'
 import { errorText, t } from './i18n'
 import { Field, FormDialog } from './ui'
 import { useLoader } from './useLoader'
 
+function statusLabel(status: number): string {
+  if (status === 1) return t('enabled')
+  if (status === 2) return t('notActivated')
+  return t('disabled')
+}
+
 export function Users(props: { me: User }) {
+  const { me } = props
   const { data, error, loading, reload } = useLoader(() => listAll<User>('/api/users'))
   const [editing, setEditing] = useState<User | 'new'>()
+  const [inviting, setInviting] = useState(false)
   const [actionError, setActionError] = useState('')
+  const manage2fa = can(me, P.usersManage2fa)
 
   async function act(run: () => Promise<unknown>) {
     try {
@@ -30,9 +39,21 @@ export function Users(props: { me: User }) {
         <button type="button" onClick={() => void reload()} disabled={loading}>
           {t('refresh')}
         </button>
-        <button type="button" className="primary" onClick={() => setEditing('new')}>
-          {t('newUser')}
-        </button>
+        {can(me, P.usersInvite) && (
+          <button
+            type="button"
+            onClick={() => setInviting(true)}
+            disabled={!me.smtp}
+            title={me.smtp ? undefined : t('emailCodesNoSmtp')}
+          >
+            {t('inviteUser')}
+          </button>
+        )}
+        {can(me, P.usersCreate) && (
+          <button type="button" className="primary" onClick={() => setEditing('new')}>
+            {t('newUser')}
+          </button>
+        )}
       </div>
       {(error || actionError) && (
         <p className="error" role="alert">
@@ -52,6 +73,8 @@ export function Users(props: { me: User }) {
                 <th>{t('userGroup')}</th>
                 <th>{t('controlRole')}</th>
                 <th>{t('signInMethod')}</th>
+                <th>{t('tfaShort')}</th>
+                <th>{t('adminRoles')}</th>
                 <th>{t('status')}</th>
                 <th>{t('note')}</th>
                 <th>{t('actions')}</th>
@@ -73,8 +96,16 @@ export function Users(props: { me: User }) {
                     <td>{u.control_role}</td>
                     <td>{u.has_password ? t('passwordAndSso') : t('ssoOnly')}</td>
                     <td>
+                      {u.tfa_enabled && <span className="badge on">{t('tfaApp')}</span>}
+                      {u.info?.email_verification && <span className="badge on">{t('tfaEmail')}</span>}
+                      {u.tfa_enforced && !u.tfa_enabled && (
+                        <span className="badge">{t('tfaPending')}</span>
+                      )}
+                    </td>
+                    <td>{(u.admin_roles ?? []).join('、')}</td>
+                    <td>
                       <span className={u.status === 1 ? 'badge on' : 'badge'}>
-                        {u.status === 1 ? t('enabled') : t('disabled')}
+                        {statusLabel(u.status)}
                       </span>
                     </td>
                     <td>{u.note}</td>
@@ -82,6 +113,56 @@ export function Users(props: { me: User }) {
                       <button type="button" onClick={() => setEditing(u)}>
                         {t('edit')}
                       </button>
+                      {manage2fa && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void act(() =>
+                              api('PUT', '/api/users/tfa/totp/enforce', {
+                                user_guids: [u.guid],
+                                enforce: !u.tfa_enforced,
+                                url: location.origin,
+                              }),
+                            )
+                          }
+                        >
+                          {u.tfa_enforced ? t('tfaUnenforce') : t('tfaEnforce')}
+                        </button>
+                      )}
+                      {manage2fa && (u.tfa_enabled || u.info?.email_verification) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!confirm(t('tfaResetConfirm', { name: u.name }))) return
+                            void act(async () => {
+                              if (u.tfa_enabled) {
+                                await api('PUT', '/api/users/disable_login_verification', {
+                                  user_guids: [u.guid],
+                                  type: '2fa',
+                                })
+                              }
+                              if (u.info?.email_verification) {
+                                await api('PUT', '/api/users/disable_login_verification', {
+                                  user_guids: [u.guid],
+                                  type: 'email',
+                                })
+                              }
+                            })
+                          }}
+                        >
+                          {t('tfaReset')}
+                        </button>
+                      )}
+                      {can(me, P.usersForceLogout) && !self && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void act(() => api('POST', '/api/users/force-logout', { user_guids: [u.guid] }))
+                          }
+                        >
+                          {t('forceLogout')}
+                        </button>
+                      )}
                       {!self && (
                         <>
                           <button
@@ -117,6 +198,14 @@ export function Users(props: { me: User }) {
             </tbody>
           </table>
         </div>
+      )}
+      {inviting && (
+        <InviteUser
+          onClose={() => {
+            setInviting(false)
+            void reload()
+          }}
+        />
       )}
       {editing && (
         <EditUser
@@ -224,6 +313,48 @@ function EditUser(props: { user?: User; onClose: () => void }) {
         <input type="checkbox" checked={isAdmin} onChange={(e) => setIsAdmin(e.target.checked)} />
         {t('admin')}
       </label>
+    </FormDialog>
+  )
+}
+
+function InviteUser(props: { onClose: () => void }) {
+  const [name, setName] = useState('')
+  const [email, setEmail] = useState('')
+  const [group, setGroup] = useState('')
+  const [note, setNote] = useState('')
+  const groups = useLoader(() => listAll<UserGroup>('/api/user-groups'))
+
+  async function save() {
+    await api('POST', '/api/users/invite', {
+      name: name.trim(),
+      email: email.trim(),
+      group_name: group || undefined,
+      note,
+    })
+  }
+
+  return (
+    <FormDialog title={t('inviteUser')} submitLabel={t('sendInvite')} onSubmit={save} onClose={props.onClose}>
+      <p className="muted">{t('inviteHint')}</p>
+      <Field label={t('username')}>
+        <input value={name} onChange={(e) => setName(e.target.value)} maxLength={64} required />
+      </Field>
+      <Field label={t('email')}>
+        <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+      </Field>
+      <Field label={t('userGroup')}>
+        <select value={group} onChange={(e) => setGroup(e.target.value)}>
+          <option value="">{t('defaultGroup')}</option>
+          {(groups.data ?? []).map((g) => (
+            <option key={g.guid} value={g.name}>
+              {g.name}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <Field label={t('note')}>
+        <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} />
+      </Field>
     </FormDialog>
   )
 }

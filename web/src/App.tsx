@@ -1,23 +1,39 @@
 import { useEffect, useState } from 'react'
 import { Access } from './Access'
+import { Account } from './Account'
 import { AddressBooks } from './AddressBooks'
 import { Audits } from './Audits'
 import {
   api,
+  can,
   finishSingleSignOn,
   getToken,
   logout,
+  P,
   setSignedOutHandler,
   type User,
 } from './api'
 import { Devices } from './Devices'
-import { errorText, t, toggleLang, useLang } from './i18n'
+import { errorText, t, toggleLang, useLang, type Key } from './i18n'
 import { Login } from './Login'
 import { Field, FormDialog } from './ui'
+import { Invite } from './Invite'
+import { Settings } from './Settings'
 import { Strategies } from './Strategies'
 import { Users } from './Users'
 
-type Tab = 'devices' | 'books' | 'users' | 'access' | 'strategies' | 'audit'
+type Tab =
+  | 'devices'
+  | 'books'
+  | 'users'
+  | 'access'
+  | 'strategies'
+  | 'audit'
+  | 'account'
+  | 'settings'
+
+/** The invitation a link in an email brought the browser here with. */
+const inviteToken = new URLSearchParams(location.search).get('invite')
 
 export default function App() {
   useLang()
@@ -47,6 +63,11 @@ export default function App() {
     })()
   }, [])
 
+  const refreshMe = () => {
+    void api<User>('POST', '/api/currentUser', {}).then(setMe, () => {})
+  }
+
+  if (inviteToken) return <Invite token={inviteToken} />
   if (me === undefined) return <p className="muted center">{t('loading')}</p>
   if (me === null) {
     return (
@@ -68,62 +89,25 @@ export default function App() {
           yu-desk
         </strong>
         <nav>
-          <button
-            type="button"
-            className={tab === 'devices' ? 'tab active' : 'tab'}
-            onClick={() => setTab('devices')}
-          >
-            {t('devices')}
-          </button>
-          <button
-            type="button"
-            className={tab === 'books' ? 'tab active' : 'tab'}
-            onClick={() => setTab('books')}
-          >
-            {t('addressBooks')}
-          </button>
-          {me.is_admin && (
-            <button
-              type="button"
-              className={tab === 'users' ? 'tab active' : 'tab'}
-              onClick={() => setTab('users')}
-            >
-              {t('users')}
-            </button>
-          )}
-          {me.is_admin && (
-            <button
-              type="button"
-              className={tab === 'access' ? 'tab active' : 'tab'}
-              onClick={() => setTab('access')}
-            >
-              {t('accessControl')}
-            </button>
-          )}
-          {me.is_admin && (
-            <button
-              type="button"
-              className={tab === 'strategies' ? 'tab active' : 'tab'}
-              onClick={() => setTab('strategies')}
-            >
-              {t('strategies')}
-            </button>
-          )}
-          {me.is_admin && (
-            <button
-              type="button"
-              className={tab === 'audit' ? 'tab active' : 'tab'}
-              onClick={() => setTab('audit')}
-            >
-              {t('audit')}
-            </button>
-          )}
+          {!me.tfa_required &&
+            visibleTabs(me).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                className={tab === key ? 'tab active' : 'tab'}
+                onClick={() => setTab(key)}
+              >
+                {t(label)}
+              </button>
+            ))}
         </nav>
         <span className="spacer" />
         <span className="muted">{me.display_name || me.name}</span>
-        <button type="button" className="link" onClick={() => setChangingPassword(true)}>
-          {t('changePassword')}
-        </button>
+        {!me.tfa_required && (
+          <button type="button" className="link" onClick={() => setChangingPassword(true)}>
+            {t('changePassword')}
+          </button>
+        )}
         <button type="button" className="link" onClick={toggleLang}>
           {t('language')}
         </button>
@@ -141,14 +125,22 @@ export default function App() {
             {notice}
           </p>
         )}
-        {tab === 'users' && me.is_admin ? (
+        {me.tfa_required ? (
+          <Account me={me} forced onChanged={refreshMe} />
+        ) : !visibleTabs(me).some(([key]) => key === tab) ? (
+          <Devices me={me} />
+        ) : tab === 'users' ? (
           <Users me={me} />
-        ) : tab === 'access' && me.is_admin ? (
+        ) : tab === 'access' ? (
           <Access />
-        ) : tab === 'strategies' && me.is_admin ? (
+        ) : tab === 'strategies' ? (
           <Strategies />
-        ) : tab === 'audit' && me.is_admin ? (
+        ) : tab === 'audit' ? (
           <Audits />
+        ) : tab === 'account' ? (
+          <Account me={me} onChanged={refreshMe} />
+        ) : tab === 'settings' ? (
+          <Settings />
         ) : tab === 'books' ? (
           <AddressBooks me={me} />
         ) : (
@@ -167,6 +159,21 @@ export default function App() {
       )}
     </>
   )
+}
+
+/** The tabs this user has a use for, with their labels. */
+function visibleTabs(me: User): [Tab, Key][] {
+  const tabs: [Tab, Key, boolean][] = [
+    ['devices', 'devices', true],
+    ['books', 'addressBooks', true],
+    ['users', 'users', can(me, P.usersView)],
+    ['access', 'accessControl', me.is_admin],
+    ['strategies', 'strategies', can(me, P.strategiesView)],
+    ['audit', 'audit', can(me, P.auditsView)],
+    ['account', 'security', true],
+    ['settings', 'settings', me.is_admin],
+  ]
+  return tabs.filter(([, , show]) => show).map(([key, label]) => [key, label])
 }
 
 function ChangePassword(props: { me: User; onClose: () => void; onChanged: () => void }) {

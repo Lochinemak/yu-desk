@@ -257,6 +257,71 @@ const MIGRATIONS: &[&str] = &["
     alter table yd_device add column strategy_keys text not null default '[]';
     alter table yd_user add column strategy_id integer;
     alter table yd_device_group add column strategy_id integer;
+", "
+    -- Base32 secret of the authenticator app; empty while two-factor sign-in is off.
+    alter table yd_user add column totp_secret text not null default '';
+    -- The last time step a code was accepted for, so that no code works twice.
+    alter table yd_user add column totp_step integer not null default 0;
+    alter table yd_user add column totp_enforced integer not null default 0;
+    alter table yd_user add column email_verification integer not null default 0;
+    create table yd_backup_code (
+        user_id integer not null,
+        code_hash blob not null,
+        primary key (user_id, code_hash)
+    ) without rowid;
+
+    -- A session that may only finish setting up two-factor sign-in.
+    alter table yd_session add column restricted integer not null default 0;
+
+    create table yd_admin_role (
+        id integer primary key autoincrement,
+        guid text not null unique,
+        name text not null unique collate nocase,
+        note text not null default '',
+        typ integer not null default 1,
+        permissions text not null default '[]',
+        user_groups text not null default '[]',
+        device_groups text not null default '[]',
+        unassigned integer not null default 0,
+        created_at integer not null,
+        updated_at integer not null
+    );
+    create table yd_user_admin_role (
+        user_id integer not null,
+        role_id integer not null,
+        primary key (user_id, role_id)
+    ) without rowid;
+    create index yd_user_admin_role_role on yd_user_admin_role (role_id);
+
+    create table yd_api_token (
+        id integer primary key autoincrement,
+        guid text not null unique,
+        name text not null,
+        token_hash blob not null unique,
+        user_id integer not null,
+        permissions text not null default '[]',
+        created_at integer not null,
+        expires_at integer,
+        last_used_at integer
+    );
+
+    create table yd_invite (
+        token_hash blob primary key not null,
+        user_id integer not null,
+        created_at integer not null,
+        expires_at integer not null
+    ) without rowid;
+
+    -- Devices an API token has deployed, for servers that require deployment.
+    create table yd_deployed (
+        id text primary key not null,
+        uuid blob not null,
+        pk blob,
+        user_id integer,
+        created_at integer not null
+    ) without rowid;
+
+    alter table yd_control_role add column enabled integer not null default 1;
 "];
 
 /// The group every user is in until an administrator moves them. It cannot be deleted.
@@ -283,7 +348,30 @@ pub(crate) struct User {
     pub(crate) control_role_id: Option<i64>,
     pub(crate) control_role: Option<String>,
     pub(crate) strategy_name: Option<String>,
+    /// Two-factor sign-in with an authenticator app is set up.
+    pub(crate) totp_enabled: bool,
+    /// An administrator requires two-factor sign-in.
+    pub(crate) totp_enforced: bool,
+    /// Signing in with a password also asks for a code sent by email.
+    pub(crate) email_verification: bool,
+    /// Names of the administrator roles held, separated by U+001F.
+    pub(crate) admin_roles: Option<String>,
 }
+
+impl User {
+    pub(crate) fn admin_role_names(&self) -> Vec<String> {
+        self.admin_roles
+            .as_deref()
+            .unwrap_or_default()
+            .split('\u{1f}')
+            .filter(|x| !x.is_empty())
+            .map(|x| x.to_owned())
+            .collect()
+    }
+}
+
+/// An account that was invited and has not chosen a password yet.
+pub(crate) const STATUS_UNVERIFIED: i64 = 2;
 
 const USER_GROUP_NAME: &str = "(select g.name from yd_user_group g where g.id = yd_user.group_id)";
 
@@ -291,7 +379,10 @@ const USER_COLUMNS: &str = "id, guid, name, display_name, email, avatar, note, p
      is_admin, status, created_at, group_id, control_role_id, \
      (select g.name from yd_user_group g where g.id = yd_user.group_id) as group_name, \
      (select r.name from yd_control_role r where r.id = yd_user.control_role_id) as control_role, \
-     (select s.name from yd_strategy s where s.id = yd_user.strategy_id) as strategy_name";
+     (select s.name from yd_strategy s where s.id = yd_user.strategy_id) as strategy_name, \
+     (totp_secret != '') as totp_enabled, totp_enforced, email_verification, \
+     (select group_concat(r.name, char(31)) from yd_admin_role r \
+      join yd_user_admin_role ur on ur.role_id = r.id where ur.user_id = yd_user.id) as admin_roles";
 
 #[derive(Default)]
 pub(crate) struct NewUser<'a> {
@@ -304,6 +395,8 @@ pub(crate) struct NewUser<'a> {
     pub(crate) is_admin: bool,
     /// `None` puts the user in the default group.
     pub(crate) group_id: Option<i64>,
+    /// `None` for an ordinary account; invited ones start unverified.
+    pub(crate) status: Option<i64>,
 }
 
 #[derive(Default)]
@@ -318,6 +411,23 @@ pub(crate) struct UserPatch {
     pub(crate) group_id: Option<i64>,
     /// `Some(None)` takes the user's own control role away.
     pub(crate) control_role_id: Option<Option<i64>>,
+    pub(crate) totp_enforced: Option<bool>,
+    pub(crate) email_verification: Option<bool>,
+}
+
+/// Which users a listing shows.
+#[derive(Default)]
+pub(crate) struct UserFilter<'a> {
+    pub(crate) name: Option<&'a str>,
+    pub(crate) email: Option<&'a str>,
+    pub(crate) group_name: Option<&'a str>,
+    pub(crate) status: Option<i64>,
+    pub(crate) admin_role_guid: Option<&'a str>,
+    pub(crate) control_role_guid: Option<&'a str>,
+    /// Restricts the listing to the users this one may see.
+    pub(crate) viewer: Option<&'a User>,
+    /// Condition on `yd_user` from the permissions of the caller.
+    pub(crate) scope: Option<String>,
 }
 
 #[derive(Default)]
@@ -329,6 +439,8 @@ pub(crate) struct NewSession<'a> {
     pub(crate) auth_type: &'a str,
     pub(crate) ip: &'a str,
     pub(crate) ttl_secs: i64,
+    /// The login may only set up two-factor sign-in.
+    pub(crate) restricted: bool,
 }
 
 #[derive(Default)]
@@ -391,6 +503,8 @@ pub(crate) struct DeviceFilter {
     pub(crate) owner: Option<i64>,
     /// Restrict the listing to devices this user may connect to.
     pub(crate) reachable_by: Option<User>,
+    /// Condition on device `d` and owner `u` from the permissions of the caller.
+    pub(crate) scope: Option<String>,
 }
 
 pub(crate) fn default_db_path() -> String {
@@ -538,7 +652,7 @@ impl Db {
         sqlx::query(
             "insert into yd_user (guid, name, display_name, email, avatar, note, password_hash, \
              is_admin, status, group_id, created_at, updated_at) \
-             values (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)",
+             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&guid)
         .bind(new.name)
@@ -548,6 +662,7 @@ impl Db {
         .bind(new.note)
         .bind(new.password_hash)
         .bind(new.is_admin)
+        .bind(new.status.unwrap_or(STATUS_NORMAL))
         .bind(new.group_id.unwrap_or(DEFAULT_GROUP_ID))
         .bind(ts)
         .bind(ts)
@@ -592,31 +707,43 @@ impl Db {
 
     pub(crate) async fn list_users(
         &self,
-        name: Option<&str>,
-        email: Option<&str>,
-        group_name: Option<&str>,
-        status: Option<i64>,
-        // Restricts the listing to the users this one may see.
-        viewer: Option<&User>,
+        f: &UserFilter<'_>,
         limit: i64,
         offset: i64,
     ) -> ResultType<(i64, Vec<User>)> {
         let mut wheres = Vec::new();
         let mut binds = Vec::new();
-        if let Some(name) = name {
+        if let Some(name) = f.name {
             text_filter("name", name, &mut wheres, &mut binds);
         }
-        if let Some(email) = email {
+        if let Some(email) = f.email {
             text_filter("email", email, &mut wheres, &mut binds);
         }
-        if let Some(group_name) = group_name {
+        if let Some(group_name) = f.group_name {
             text_filter(USER_GROUP_NAME, group_name, &mut wheres, &mut binds);
         }
-        if let Some(status) = status {
+        if let Some(status) = f.status {
             wheres.push(format!("status = {status}"));
         }
-        if let Some(viewer) = viewer {
+        if let Some(guid) = f.admin_role_guid {
+            wheres.push(
+                "id in (select ur.user_id from yd_user_admin_role ur \
+                 join yd_admin_role r on r.id = ur.role_id where r.guid = ?)"
+                    .to_owned(),
+            );
+            binds.push(guid.to_owned());
+        }
+        if let Some(guid) = f.control_role_guid {
+            wheres.push(
+                "control_role_id = (select r.id from yd_control_role r where r.guid = ?)".to_owned(),
+            );
+            binds.push(guid.to_owned());
+        }
+        if let Some(viewer) = f.viewer {
             wheres.push(super::group_store::visible_users_sql(viewer));
+        }
+        if let Some(scope) = &f.scope {
+            wheres.push(scope.clone());
         }
         let cond = where_clause(&wheres);
         let count_sql = format!("select count(*) from yd_user{cond}");
@@ -665,6 +792,12 @@ impl Db {
             Some(None) => sets.push("control_role_id = null".to_owned()),
             None => {}
         }
+        if let Some(on) = patch.totp_enforced {
+            sets.push(format!("totp_enforced = {}", on as i64));
+        }
+        if let Some(on) = patch.email_verification {
+            sets.push(format!("email_verification = {}", on as i64));
+        }
         let sql = format!("update yd_user set {} where id = ?", sets.join(", "));
         let mut q = sqlx::query(&sql).bind(now() as i64);
         for t in &texts {
@@ -681,6 +814,10 @@ impl Db {
         for sql in [
             "delete from yd_session where user_id = ?",
             "delete from yd_user_identity where user_id = ?",
+            "delete from yd_backup_code where user_id = ?",
+            "delete from yd_user_admin_role where user_id = ?",
+            "delete from yd_api_token where user_id = ?",
+            "delete from yd_invite where user_id = ?",
             "update yd_device set user_id = null where user_id = ?",
             "delete from yd_ab_peer where ab_id in \
              (select id from yd_ab where owner_id = ? and personal = 1)",
@@ -762,8 +899,8 @@ impl Db {
         let ts = now() as i64;
         sqlx::query(
             "insert into yd_session (token_hash, user_id, device_id, device_uuid, device_info, \
-             auth_type, ip, created_at, last_seen_at, expires_at) \
-             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             auth_type, ip, created_at, last_seen_at, expires_at, restricted) \
+             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(token_hash)
         .bind(new.user_id)
@@ -775,21 +912,37 @@ impl Db {
         .bind(ts)
         .bind(ts)
         .bind(ts + new.ttl_secs)
+        .bind(new.restricted)
         .execute(&self.pool)
         .await?;
         Ok(())
     }
 
-    /// Resolves an access token to its user. Using a session pushes its expiry out again, at
-    /// most once an hour so that reads stay cheap.
+    /// Resolves an access token to its user, leaving out logins that may only finish setting
+    /// up two-factor sign-in.
     pub(crate) async fn session_user(
         &self,
         token_hash: &[u8],
         ttl_secs: i64,
     ) -> ResultType<Option<User>> {
+        Ok(match self.session(token_hash, ttl_secs).await? {
+            Some((user, false)) => Some(user),
+            _ => None,
+        })
+    }
+
+    /// Resolves an access token to its user, and whether the login is restricted to setting
+    /// up two-factor sign-in. Using a session pushes its expiry out again, at most once an
+    /// hour so that reads stay cheap.
+    pub(crate) async fn session(
+        &self,
+        token_hash: &[u8],
+        ttl_secs: i64,
+    ) -> ResultType<Option<(User, bool)>> {
         let ts = now() as i64;
         let row = sqlx::query(
-            "select user_id, last_seen_at from yd_session where token_hash = ? and expires_at > ?",
+            "select user_id, last_seen_at, restricted from yd_session \
+             where token_hash = ? and expires_at > ?",
         )
         .bind(token_hash)
         .bind(ts)
@@ -800,6 +953,7 @@ impl Db {
         };
         let user_id = row.get::<i64, _>(0);
         let last_seen = row.get::<i64, _>(1);
+        let restricted = row.get::<i64, _>(2) != 0;
         let Some(user) = self.user_by_id(user_id).await? else {
             return Ok(None);
         };
@@ -816,7 +970,16 @@ impl Db {
             .execute(&self.pool)
             .await?;
         }
-        Ok(Some(user))
+        Ok(Some((user, restricted)))
+    }
+
+    /// Lifts the restriction once two-factor sign-in is set up.
+    pub(crate) async fn unrestrict_session(&self, token_hash: &[u8]) -> ResultType<()> {
+        sqlx::query("update yd_session set restricted = 0 where token_hash = ?")
+            .bind(token_hash)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     pub(crate) async fn delete_session(&self, token_hash: &[u8]) -> ResultType<()> {
@@ -1007,6 +1170,9 @@ impl Db {
         if let Some(user) = &filter.reachable_by {
             wheres.push(super::group_store::reach_sql(user, "d", "u"));
         }
+        if let Some(scope) = &filter.scope {
+            wheres.push(scope.clone());
+        }
         let cond = where_clause(&wheres);
         let count_sql = format!(
             "select count(*) from peer p left join yd_device d on d.id = p.id \
@@ -1041,6 +1207,10 @@ impl Db {
             .execute(&mut tx)
             .await?;
         sqlx::query("delete from peer where id = ?")
+            .bind(id)
+            .execute(&mut tx)
+            .await?;
+        sqlx::query("delete from yd_deployed where id = ?")
             .bind(id)
             .execute(&mut tx)
             .await?;
@@ -1090,6 +1260,15 @@ impl Db {
             .execute(&mut tx)
             .await?;
         sqlx::query("update yd_session set device_id = ? where device_id = ?")
+            .bind(new_id)
+            .bind(old_id)
+            .execute(&mut tx)
+            .await?;
+        sqlx::query("delete from yd_deployed where id = ?")
+            .bind(new_id)
+            .execute(&mut tx)
+            .await?;
+        sqlx::query("update yd_deployed set id = ? where id = ?")
             .bind(new_id)
             .bind(old_id)
             .execute(&mut tx)

@@ -16,6 +16,7 @@ pub(crate) mod change_id;
 pub mod cli;
 mod config;
 pub(crate) mod db;
+pub(crate) mod deploy;
 mod device;
 mod group_store;
 mod groups;
@@ -23,7 +24,9 @@ mod http;
 pub(crate) mod kx;
 mod limiter;
 mod live;
+mod mail;
 mod oidc;
+mod perm;
 mod strategy;
 #[cfg(test)]
 mod tests;
@@ -33,6 +36,10 @@ mod tests_ab;
 mod tests_access;
 #[cfg(test)]
 mod tests_audit;
+#[cfg(test)]
+mod tests_security;
+mod tfa;
+mod tokens;
 pub(crate) mod tunnel;
 mod web;
 
@@ -49,6 +56,10 @@ pub(crate) struct Inner {
     pub(crate) oidc: Option<oidc::Provider>,
     pub(crate) limiter: limiter::Limiter,
     pub(crate) live: live::Live,
+    pub(crate) tfa: tfa::Pending,
+    pub(crate) switch: deploy::SwitchGrants,
+    #[cfg(test)]
+    pub(crate) outbox: mail::Outbox,
 }
 
 #[derive(Clone)]
@@ -73,6 +84,10 @@ impl Yd {
             oidc,
             limiter: Default::default(),
             live: Default::default(),
+            tfa: Default::default(),
+            switch: Default::default(),
+            #[cfg(test)]
+            outbox: Default::default(),
         }));
         yd.ensure_admin().await?;
         Ok(yd)
@@ -122,6 +137,8 @@ impl Yd {
                 }
                 housekeeping.limiter.purge();
                 housekeeping.live.purge();
+                housekeeping.tfa.purge();
+                housekeeping.switch.purge();
                 if let Err(err) = audit::purge(&housekeeping).await {
                     log::warn!("Failed to purge old audit records: {err}");
                 }
