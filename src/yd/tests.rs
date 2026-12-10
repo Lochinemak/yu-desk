@@ -5,6 +5,7 @@ use super::{
     auth, change_id,
     config::{Config, OidcConfig},
     db::{NewUser, UserPatch},
+    generator::GeneratorConfig,
     http, oidc, Yd,
 };
 use crate::peer::PeerMap;
@@ -54,6 +55,15 @@ pub(super) async fn harness(oidc: Option<OidcConfig>) -> Harness {
 
 /// A server that knows its public address, as `PUBLIC_URL` sets it.
 pub(super) async fn harness_at(oidc: Option<OidcConfig>, public_url: &str) -> Harness {
+    harness_with(oidc, public_url, None).await
+}
+
+/// A server that also builds custom clients.
+pub(super) async fn harness_with(
+    oidc: Option<OidcConfig>,
+    public_url: &str,
+    generator: Option<GeneratorConfig>,
+) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("db.sqlite3").to_str().unwrap().to_owned();
     let pm = PeerMap::with_db(&db).await.unwrap();
@@ -64,6 +74,7 @@ pub(super) async fn harness_at(oidc: Option<OidcConfig>, public_url: &str) -> Ha
         oidc,
         geoip_db: String::new(),
         key_file: dir.path().join("id_ed25519.pub"),
+        generator,
     };
     let yd = Yd::new(cfg, &db, pm).await.unwrap();
     // The first start creates `admin` with a random password; give it a known one.

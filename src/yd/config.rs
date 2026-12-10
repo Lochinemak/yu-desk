@@ -1,4 +1,5 @@
 use crate::common::{get_arg, get_arg_opt};
+use super::generator::GeneratorConfig;
 use std::path::PathBuf;
 
 /// How long a login stays valid without being used.
@@ -31,6 +32,8 @@ pub(crate) struct Config {
     pub(crate) geoip_db: String,
     /// The public key clients are given; hbbs writes it into its working directory.
     pub(crate) key_file: PathBuf,
+    /// Where custom clients are built, when set up.
+    pub(crate) generator: Option<GeneratorConfig>,
 }
 
 fn first_arg(names: &[&str]) -> String {
@@ -77,7 +80,34 @@ impl Config {
             oidc: Self::load_oidc(),
             geoip_db: first_arg(&["GEOIP_DB"]),
             key_file: PathBuf::from("id_ed25519.pub"),
+            generator: Self::load_generator(),
         }
+    }
+
+    /// GENERATOR_REPO (owner/name of the client fork) and GENERATOR_TOKEN (a token that may run
+    /// its Actions and set its secrets) turn the custom client generator on.
+    fn load_generator() -> Option<GeneratorConfig> {
+        let repo = first_arg(&["GENERATOR_REPO"]);
+        let token = first_arg(&["GENERATOR_TOKEN"]);
+        if repo.is_empty() || token.is_empty() {
+            return None;
+        }
+        let git_ref = first_arg(&["GENERATOR_REF"]);
+        let workflow = first_arg(&["GENERATOR_WORKFLOW"]);
+        let db = super::db::default_db_path();
+        let dir = match std::path::Path::new(&db).parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.join("generator"),
+            _ => PathBuf::from("generator"),
+        };
+        Some(GeneratorConfig {
+            repo,
+            token,
+            git_ref: if git_ref.is_empty() { "yu-desk".to_owned() } else { git_ref },
+            workflow: if workflow.is_empty() { "yu-desk-build.yml".to_owned() } else { workflow },
+            api: "https://api.github.com".to_owned(),
+            dir,
+            poll: std::time::Duration::from_secs(60),
+        })
     }
 
     fn load_oidc() -> Option<OidcConfig> {

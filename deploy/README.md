@@ -2,7 +2,7 @@
 
 yu-desk 是在官方开源 RustDesk Server（hbbs/hbbr，AGPL-3.0）基础上扩展的服务端，与原版 RustDesk 客户端兼容。本项目与 RustDesk 官方无关。
 
-目前已实现（第一至七期）：
+目前已实现（第一至八期）：
 
 - 账户登录：本地用户名密码，以及通过 Logto（或任意 OIDC 提供方）单点登录
 - 在客户端里修改设备 ID
@@ -22,9 +22,10 @@ yu-desk 是在官方开源 RustDesk Server（hbbs/hbbr，AGPL-3.0）基础上扩
 - 多台中继：在控制台维护中继列表，服务器持续检查各中继是否响应，按 IP 位置把连接分到离双方最近的中继
 - WebSocket：客户端可只经反向代理的 443 端口连接（WSS）；RustDesk 官方托管的网页客户端（rustdesk.com/web）可以连到本服务器
 - 客户端设置页：给出改名即用的 Windows 安装包文件名、手机扫码用的二维码、可导入的配置字符串，可选择在登录页公开
-- Web 控制台：设备、地址簿、用户、访问控制、策略、审计日志、客户端设置、账户安全、系统设置（中/英文）
+- 客户端生成器：在你的 GitHub fork 上编译内置本服务器地址和公钥的客户端（Windows、macOS、Android），可改应用名、Android 包名和默认 / 强制设置；公开的 fork 上看不到你的服务器
+- Web 控制台：设备、地址簿、用户、访问控制、策略、审计日志、客户端设置、客户端生成器、账户安全、系统设置（中/英文）
 
-不打算实现：自定义客户端生成器（原版客户端只接受 RustDesk 私钥签名的定制配置，第三方只能从源码重新编译整个客户端；上面的设置页覆盖了“装好就连到本服务器”这一需求）、LDAP。自托管网页客户端做不到，原因见下文“WebSocket 与网页客户端”。
+不打算实现：LDAP。自托管网页客户端做不到，原因见下文“WebSocket 与网页客户端”。
 
 ## 1. 启动
 
@@ -102,6 +103,36 @@ docker logs yu-desk-hbbs 2>&1 | grep "first account"
 - Key：`id_ed25519.pub` 的内容
 
 然后即可在客户端里登录账户，以及在 设置 中修改本机 ID（6–16 位，字母开头，可含字母、数字、`_`、`-`）。
+
+### 客户端生成器
+
+原版客户端只接受 RustDesk 私钥签名的定制配置（`custom.txt`），所以要“装好就连到本服务器、显示自己的名字”，只能从源码重新编译一个信任本服务器公钥的客户端。控制台的 **客户端生成器** 页把这件事交给你 GitHub 上的一个 fork 去做，一次约 40–95 分钟，结果取回本服务器，生成可直接发给别人的下载链接。
+
+fork 可以是公开的（公开仓库的 Actions 免费，包括 macOS）。你的服务器地址和公钥不会出现在 fork 上：
+
+- 每次构建的配置（签过名的 `custom.txt`、公钥、应用名、包名，以及一把一次性的 AES 密钥）由本服务器用仓库公钥加密后写进 Actions 机密 `YD_BUNDLE`；触发工作流时只传一个随机的构建编号。日志里这些值都被遮住。
+- 产物在上传前用那把一次性密钥加密。公开仓库的 artifact 任何登录 GitHub 的人都能下载，所以只上传密文。
+- 本服务器下载、解密、核对 SHA-256 后，删除 GitHub 上的 artifact 和 `YD_BUNDLE`。
+
+准备一次：
+
+1. Fork `https://github.com/Lochinemak/rustdesk`（基于 RustDesk 1.5.3，`yu-desk` 分支加了构建工作流，以及让 Android 版读取内置配置的改动）。在 fork 的 Settings 里把默认分支设为 `yu-desk`（手动触发的工作流必须在默认分支上），并在 Actions 页启用工作流。
+2. 在 GitHub 的 Settings → Developer settings → Fine-grained tokens 新建一个令牌：只选这个 fork；权限 Actions 读写、Secrets 读写、Contents 只读。
+3. 在 `.env` 里填 `GENERATOR_REPO=<你的用户名>/rustdesk` 和 `GENERATOR_TOKEN=<令牌>`，重启 hbbs。
+4. （可选）Android 签名：没有时 APK 用调试密钥签名，能装，但每次构建的签名都不同，更新时要先卸载旧版。要正式签名，在 fork 的 Actions 机密里加 `ANDROID_SIGNING_KEY`（base64 编码的 keystore）、`ANDROID_ALIAS`、`ANDROID_KEY_STORE_PASSWORD`、`ANDROID_KEY_PASSWORD`。keystore 要自己保管好，丢了就再也发不了能覆盖安装的更新。
+
+然后在控制台里：
+
+- 填 **应用名**（不能叫 RustDesk）和 **Android 包名**（如 `com.example.desk`；原版的 `com.carriez.flutter_hbb` 在一些地区会被反诈类软件拦截）。改了包名就是另一个应用，已装的旧版不会被替换。
+- 内置的地址取自 **客户端设置** 页（ID 服务器、中继、API 服务器），公钥是本服务器的。“默认使用 WebSocket”默认打开，适合 UDP 不通的网络。
+- **默认设置** 和 **强制设置** 每行一个 `选项=值`，选项名同客户端的配置项（例如 `enable-clipboard=N`）。前者用户可以改，后者不能。服务器地址、公钥和任何密码都不能在这里设置：`custom.txt` 随安装包分发，谁都能读到。
+- 选平台后开始构建。一次只能有一个构建在跑；某个平台失败时其余平台的产物照常取回，失败的会在记录里列出。最多保留 10 次构建，文件存在数据目录的 `generator/` 下。
+
+几点限制：
+
+- 产物没有代码签名：Windows 会弹 SmartScreen 提示，macOS 版只做了临时签名、没有公证，第一次要在“访达”里右键 → 打开（或运行 `xattr -dr com.apple.quarantine /Applications/RustDesk.app`）。
+- 生成的客户端只信任本服务器的公钥。换了 `id_ed25519` 后要重新构建。
+- 下载链接带随机令牌，不登录也能下载，可以直接发给要安装的人；删除构建后链接失效。
 
 ### 地址簿
 
@@ -266,6 +297,8 @@ docker exec -it yu-desk-hbbs rustdesk-utils set_password admin '<新密码>'
 | `API_PORT` | API 端口，默认是 ID 服务器端口减 2（21114） |
 | `WEB_DIR` | 控制台静态文件目录（镜像内已设置） |
 | `GEOIP_DB` | 自备的 IP 位置库（`.mmdb`）。设置后不再自动下载 |
+| `GENERATOR_REPO` / `GENERATOR_TOKEN` | 客户端生成器用的 fork（`用户名/仓库`）和 GitHub 令牌，见“客户端生成器” |
+| `GENERATOR_REF`、`GENERATOR_WORKFLOW` | fork 上运行的分支（默认 `yu-desk`）和工作流文件（默认 `yu-desk-build.yml`） |
 
 ## 6. 本地开发
 

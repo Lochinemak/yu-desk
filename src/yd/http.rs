@@ -1,5 +1,5 @@
 use super::{
-    ab, account, admin, audit, auth, client_setup, config::SESSION_TTL_SECS, cors, db::User,
+    ab, account, admin, audit, auth, client_setup, config::SESSION_TTL_SECS, cors, db::User, generator,
     deploy, device, geoip, groups, mail, oidc, relay,
     perm::{self, Grants},
     strategy, tfa, tokens, web, Yd,
@@ -165,6 +165,11 @@ pub(crate) fn router(yd: Yd) -> Router {
         .route("/api/settings/geoip", get(geoip::get_settings).put(geoip::put_settings))
         .route("/api/settings/geoip/update", post(geoip::update))
         .route("/api/settings/web-client", get(cors::get_settings).put(cors::put_settings))
+        .route("/api/generator", get(generator::get))
+        .route("/api/generator/settings", put(generator::put_settings))
+        .route("/api/generator/builds", post(generator::create))
+        .route("/api/generator/builds/:id", delete(generator::delete))
+        .route("/api/generator/files/:id/:name", get(generator::download))
         .route("/api/client-config", get(client_setup::get))
         .route("/api/client-config/public", get(client_setup::get_public))
         .route(

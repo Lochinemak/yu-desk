@@ -64,7 +64,7 @@ fn server_key(yd: &Yd) -> String {
 }
 
 impl ClientConfig {
-    fn of(yd: &Yd, s: &ClientSettings) -> Self {
+    pub(crate) fn of(yd: &Yd, s: &ClientSettings) -> Self {
         let public_url = &yd.cfg.public_url;
         Self {
             host: if s.host.is_empty() { host_of(public_url) } else { s.host.clone() },
@@ -99,7 +99,7 @@ impl ClientConfig {
     }
 }
 
-async fn settings(yd: &Yd) -> ResultType<ClientSettings> {
+pub(crate) async fn settings(yd: &Yd) -> ResultType<ClientSettings> {
     Ok(match yd.db.meta(KEY).await? {
         Some(x) if !x.is_empty() => serde_json::from_str(&x)?,
         _ => ClientSettings::default(),

@@ -20,6 +20,7 @@ mod cors;
 pub(crate) mod db;
 pub(crate) mod deploy;
 mod device;
+mod generator;
 pub(crate) mod geoip;
 mod group_store;
 mod groups;
@@ -44,6 +45,8 @@ mod tests_audit;
 mod tests_security;
 #[cfg(test)]
 mod tests_relay;
+#[cfg(test)]
+mod tests_generator;
 mod tfa;
 mod tokens;
 pub(crate) mod tunnel;
@@ -67,6 +70,7 @@ pub(crate) struct Inner {
     pub(crate) geoip: geoip::GeoIp,
     pub(crate) relays: relay::Relays,
     pub(crate) cors: std::sync::RwLock<cors::CorsSettings>,
+    pub(crate) generator: generator::State,
     #[cfg(test)]
     pub(crate) outbox: mail::Outbox,
 }
@@ -101,6 +105,7 @@ impl Yd {
             geoip: Default::default(),
             relays,
             cors,
+            generator: Default::default(),
             #[cfg(test)]
             outbox: Default::default(),
         }));
@@ -142,6 +147,7 @@ impl Yd {
                 Err(err) => log::error!("Failed to start the API server: {err}"),
             }
         });
+        generator::resume(&yd).await;
         let relays = yd.clone();
         tokio::spawn(async move {
             let mut timer = tokio::time::interval(relay::CHECK_EVERY);

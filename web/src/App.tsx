@@ -15,6 +15,7 @@ import {
   type User,
 } from './api'
 import { Devices } from './Devices'
+import { Generator } from './Generator'
 import { errorText, t, toggleLang, useLang, type Key } from './i18n'
 import { Login } from './Login'
 import { Field, FormDialog } from './ui'
@@ -33,6 +34,7 @@ type Tab =
   | 'account'
   | 'settings'
   | 'client'
+  | 'generator'
 
 /** The invitation a link in an email brought the browser here with. */
 const inviteToken = new URLSearchParams(location.search).get('invite')
@@ -148,6 +150,8 @@ export default function App() {
           <Settings />
         ) : tab === 'client' ? (
           <ClientSetup me={me} />
+        ) : tab === 'generator' ? (
+          <Generator />
         ) : tab === 'books' ? (
           <AddressBooks me={me} />
         ) : (
@@ -178,6 +182,7 @@ function visibleTabs(me: User): [Tab, Key][] {
     ['strategies', 'strategies', can(me, P.strategiesView)],
     ['audit', 'audit', can(me, P.auditsView)],
     ['client', 'clientSetup', true],
+    ['generator', 'generator', me.is_admin],
     ['account', 'security', true],
     ['settings', 'settings', me.is_admin],
   ]

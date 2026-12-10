@@ -1,0 +1,331 @@
+import { useEffect, useState } from 'react'
+import { api } from './api'
+import { errorText, t, type Key } from './i18n'
+import { Field } from './ui'
+import { useLoader } from './useLoader'
+
+interface GenSettings {
+  app_name: string
+  android_package: string
+  allow_websocket: boolean
+  hide_powered_by: boolean
+  default_settings: Record<string, string>
+  override_settings: Record<string, string>
+}
+
+interface BuildFile {
+  platform: string
+  name: string
+  size: number
+  sha256: string
+  url: string
+}
+
+interface Build {
+  id: string
+  created_at: number
+  created_by: string
+  app_name: string
+  platforms: string[]
+  status: 'starting' | 'building' | 'collecting' | 'done' | 'failed' | 'cancelled'
+  run_url: string
+  message: string
+  files: BuildFile[]
+  finished_at: number
+}
+
+interface Overview {
+  configured: boolean
+  repo?: string
+  settings: GenSettings
+  server: { host: string; relay: string; api: string; has_key: boolean }
+  platforms: string[]
+  builds: Build[]
+}
+
+const platformLabels: Record<string, string> = {
+  'windows-x64': 'Windows x64',
+  'macos-arm64': 'macOS (Apple silicon)',
+  'macos-x64': 'macOS (Intel)',
+  'android-arm64': 'Android arm64',
+}
+
+const statusKeys: Record<Build['status'], Key> = {
+  starting: 'genStarting',
+  building: 'genBuilding',
+  collecting: 'genCollecting',
+  done: 'genDone',
+  failed: 'genFailed',
+  cancelled: 'genCancelled',
+}
+
+function active(b: Build) {
+  return b.status === 'starting' || b.status === 'building' || b.status === 'collecting'
+}
+
+function time(ts: number) {
+  return ts ? new Date(ts * 1000).toLocaleString() : '—'
+}
+
+function size(n: number) {
+  return n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`
+}
+
+function toLines(map: Record<string, string>) {
+  return Object.entries(map)
+    .map(([k, v]) => `${k}=${v}`)
+    .join('\n')
+}
+
+function fromLines(text: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    const at = trimmed.indexOf('=')
+    if (at < 0) throw new Error(t('genBadLine', { line: trimmed }))
+    out[trimmed.slice(0, at).trim()] = trimmed.slice(at + 1).trim()
+  }
+  return out
+}
+
+/** Builds the official client with this server built in, on the administrator's fork. */
+export function Generator() {
+  const { data, error, reload } = useLoader(() => api<Overview>('GET', '/api/generator'))
+  const running = data?.builds.some(active) ?? false
+
+  useEffect(() => {
+    if (!running) return
+    const timer = setInterval(() => void reload(), 20000)
+    return () => clearInterval(timer)
+  }, [running, reload])
+
+  return (
+    <section className="setup">
+      <div className="toolbar">
+        <h2>{t('generator')}</h2>
+      </div>
+      <p className="muted">{t('genIntro')}</p>
+      {error && <p className="error">{error}</p>}
+      {data && !data.configured && <p className="notice">{t('genNotConfigured')}</p>}
+      {data && (
+        <>
+          <GenForm data={data} onSaved={() => void reload()} />
+          {data.configured && <NewBuild data={data} running={running} onStarted={() => void reload()} />}
+          {data.builds.length > 0 && <Builds builds={data.builds} onChanged={() => void reload()} />}
+        </>
+      )}
+    </section>
+  )
+}
+
+function GenForm(props: { data: Overview; onSaved: () => void }) {
+  const s = props.data.settings
+  const [appName, setAppName] = useState(s.app_name)
+  const [androidPackage, setAndroidPackage] = useState(s.android_package)
+  const [websocket, setWebsocket] = useState(s.allow_websocket)
+  const [hidePoweredBy, setHidePoweredBy] = useState(s.hide_powered_by)
+  const [defaults, setDefaults] = useState(toLines(s.default_settings))
+  const [overrides, setOverrides] = useState(toLines(s.override_settings))
+  const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
+  const server = props.data.server
+
+  async function save() {
+    try {
+      await api('PUT', '/api/generator/settings', {
+        app_name: appName,
+        android_package: androidPackage,
+        allow_websocket: websocket,
+        hide_powered_by: hidePoweredBy,
+        default_settings: fromLines(defaults),
+        override_settings: fromLines(overrides),
+      })
+      setError('')
+      setMessage(t('saved'))
+      props.onSaved()
+    } catch (err) {
+      setError(errorText(err))
+      setMessage('')
+    }
+  }
+
+  return (
+    <form
+      className="panel-box"
+      onSubmit={(e) => {
+        e.preventDefault()
+        void save()
+      }}
+    >
+      <h3>{t('genSettings')}</h3>
+      <p className="muted small">
+        {t('genServerHint', { host: server.host || '—', api: server.api || '—' })}
+      </p>
+      <div className="form-grid">
+        <Field label={t('genAppName')} hint={t('genAppNameHint')}>
+          <input value={appName} onChange={(e) => setAppName(e.target.value)} required maxLength={40} />
+        </Field>
+        <Field label={t('genAndroidPackage')} hint={t('genAndroidPackageHint')}>
+          <input
+            value={androidPackage}
+            onChange={(e) => setAndroidPackage(e.target.value)}
+            placeholder="com.example.desk"
+          />
+        </Field>
+      </div>
+      <label className="check">
+        <input type="checkbox" checked={websocket} onChange={(e) => setWebsocket(e.target.checked)} />
+        {t('genWebsocket')}
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={hidePoweredBy} onChange={(e) => setHidePoweredBy(e.target.checked)} />
+        {t('genHidePoweredBy')}
+      </label>
+      <div className="form-grid">
+        <Field label={t('genDefaults')} hint={t('genDefaultsHint')}>
+          <textarea rows={4} value={defaults} onChange={(e) => setDefaults(e.target.value)} placeholder="enable-audio=N" />
+        </Field>
+        <Field label={t('genOverrides')} hint={t('genOverridesHint')}>
+          <textarea rows={4} value={overrides} onChange={(e) => setOverrides(e.target.value)} placeholder="enable-clipboard=N" />
+        </Field>
+      </div>
+      <div className="row-actions">
+        <button type="submit" className="primary">
+          {t('save')}
+        </button>
+      </div>
+      {message && <p className="notice">{message}</p>}
+      {error && <p className="error">{error}</p>}
+    </form>
+  )
+}
+
+function NewBuild(props: { data: Overview; running: boolean; onStarted: () => void }) {
+  const [chosen, setChosen] = useState<string[]>(props.data.platforms)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  async function start() {
+    setBusy(true)
+    try {
+      await api('POST', '/api/generator/builds', { platforms: chosen })
+      setError('')
+      props.onStarted()
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="panel-box">
+      <h3>{t('genBuild')}</h3>
+      <p className="muted small">{t('genBuildHint', { repo: props.data.repo ?? '' })}</p>
+      <div className="row-actions">
+        {props.data.platforms.map((p) => (
+          <label key={p} className="check">
+            <input
+              type="checkbox"
+              checked={chosen.includes(p)}
+              onChange={(e) =>
+                setChosen(e.target.checked ? [...chosen, p] : chosen.filter((x) => x !== p))
+              }
+            />
+            {platformLabels[p] ?? p}
+          </label>
+        ))}
+      </div>
+      <div className="row-actions">
+        <button
+          type="button"
+          className="primary"
+          disabled={busy || props.running || chosen.length === 0}
+          onClick={() => void start()}
+        >
+          {props.running ? t('genRunning') : t('genStart')}
+        </button>
+      </div>
+      {error && <p className="error">{error}</p>}
+    </div>
+  )
+}
+
+function Builds(props: { builds: Build[]; onChanged: () => void }) {
+  const [error, setError] = useState('')
+
+  async function remove(b: Build) {
+    if (!confirm(t(active(b) ? 'genCancelConfirm' : 'genDeleteConfirm'))) return
+    try {
+      await api('DELETE', `/api/generator/builds/${b.id}`)
+      setError('')
+      props.onChanged()
+    } catch (err) {
+      setError(errorText(err))
+    }
+  }
+
+  return (
+    <div className="panel-box">
+      <h3>{t('genBuilds')}</h3>
+      {error && <p className="error">{error}</p>}
+      <div className="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>{t('genStartedAt')}</th>
+              <th>{t('genAppName')}</th>
+              <th>{t('status')}</th>
+              <th>{t('genFiles')}</th>
+              <th>{t('actions')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {props.builds.map((b) => (
+              <tr key={b.id}>
+                <td>
+                  {time(b.created_at)}
+                  <div className="muted small">{b.created_by}</div>
+                </td>
+                <td>{b.app_name}</td>
+                <td>
+                  {t(statusKeys[b.status] ?? 'genFailed')}
+                  {b.run_url && (
+                    <>
+                      {' '}
+                      <a href={b.run_url} target="_blank" rel="noreferrer">
+                        {t('genRun')}
+                      </a>
+                    </>
+                  )}
+                  {b.message && <div className="muted small wrap-all">{b.message}</div>}
+                </td>
+                <td>
+                  {b.files.length === 0
+                    ? active(b)
+                      ? b.platforms.map((p) => platformLabels[p] ?? p).join(', ')
+                      : '—'
+                    : b.files.map((f) => (
+                        <div key={f.name}>
+                          <a href={f.url} download={f.name}>
+                            {f.name}
+                          </a>{' '}
+                          <span className="muted small">{size(f.size)}</span>
+                        </div>
+                      ))}
+                </td>
+                <td>
+                  <button type="button" className="link" onClick={() => void remove(b)}>
+                    {active(b) ? t('cancel') : t('delete')}
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="muted small">{t('genLinksHint')}</p>
+    </div>
+  )
+}
