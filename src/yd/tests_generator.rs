@@ -310,7 +310,8 @@ async fn builds_a_client_privately() {
     assert_eq!(v["configured"], true);
     assert_eq!(v["repo"], REPO);
     assert_eq!(v["server"]["host"], "desk.example.com");
-    assert_eq!(v["settings"]["allow_websocket"], true);
+    assert_eq!(v["settings"]["transport"], "tcp");
+    assert_eq!(v["settings"]["image_quality"], "low");
     assert_eq!(call(&h, Method::GET, "/api/generator", &bob, None).await["error"], "Admin required!");
     // Nothing to build before the settings are saved.
     let v = call(&h, Method::POST, "/api/generator/builds", &admin, Some(json!({ "platforms": ["windows-x64"] }))).await;
@@ -322,6 +323,8 @@ async fn builds_a_client_privately() {
         json!({ "app_name": "Yu Desk", "android_package": "desk" }),
         json!({ "app_name": "Yu Desk", "override_settings": { "key": "x" } }),
         json!({ "app_name": "Yu Desk", "default_settings": { "permanent-password": "x" } }),
+        json!({ "app_name": "Yu Desk", "transport": "pigeon" }),
+        json!({ "app_name": "Yu Desk", "image_quality": "ultra" }),
     ] {
         let v = call(&h, Method::PUT, "/api/generator/settings", &admin, Some(bad.clone())).await;
         assert!(v.get("error").is_some(), "{bad}: {v}");
@@ -329,7 +332,10 @@ async fn builds_a_client_privately() {
     let settings = json!({
         "app_name": "Yu Desk",
         "android_package": "com.example.yudesk",
-        "allow_websocket": true,
+        "transport": "tcp",
+        "remote_config": true,
+        "audio": false,
+        "image_quality": "low",
         "hide_powered_by": true,
         "default_settings": { "enable-audio": "N" },
         "override_settings": { "enable-clipboard": "N" },
@@ -366,7 +372,15 @@ async fn builds_a_client_privately() {
         assert_eq!(config["override-settings"]["api-server"], "https://desk.example.com");
         assert_eq!(config["override-settings"]["key"], base64::encode(pk));
         assert_eq!(config["override-settings"]["enable-clipboard"], "N");
-        assert_eq!(config["default-settings"], json!({ "allow-websocket": "Y", "enable-audio": "N" }));
+        assert_eq!(
+            config["default-settings"],
+            json!({
+                "disable-udp": "Y",
+                "allow-remote-config-modification": "Y",
+                "enable-audio": "N",
+                "image-quality": "low",
+            })
+        );
     }
 
     let mut build = Value::Null;

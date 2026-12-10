@@ -60,6 +60,8 @@ const MAX_POLL_FAILURES: u32 = 30;
 const MAX_ATTEMPTS: u32 = 5;
 /// A connection that sends nothing for this long is dropped, and the request retried.
 const STALL_TIME: Duration = Duration::from_secs(120);
+const TRANSPORTS: [&str; 3] = ["tcp", "udp", "websocket"];
+const IMAGE_QUALITIES: [&str; 3] = ["best", "balanced", "low"];
 pub(crate) const PLATFORMS: [&str; 4] = ["windows-x64", "macos-arm64", "macos-x64", "android-arm64"];
 
 /// Where the builds are made, from the environment.
@@ -88,8 +90,16 @@ pub(crate) struct GenSettings {
     pub(crate) app_name: String,
     /// Android application id; the stock one is on some security apps' lists.
     pub(crate) android_package: String,
-    /// Clients start with WebSocket on, for networks that drop UDP.
-    pub(crate) allow_websocket: bool,
+    /// How clients reach the server at first: `tcp` (UDP off: works where UDP is dropped
+    /// and still connects directly on the LAN), `udp` (the client's own default) or
+    /// `websocket` (through the web server only, so always relayed).
+    pub(crate) transport: String,
+    /// Clients start allowing their settings to be changed from a remote session.
+    pub(crate) remote_config: bool,
+    /// Clients start sending sound; off by default.
+    pub(crate) audio: bool,
+    /// Image quality of a new session: `best`, `balanced` or `low` (fastest).
+    pub(crate) image_quality: String,
     pub(crate) hide_powered_by: bool,
     /// Client settings the user may still change.
     pub(crate) default_settings: BTreeMap<String, String>,
@@ -102,7 +112,10 @@ impl Default for GenSettings {
         Self {
             app_name: String::new(),
             android_package: String::new(),
-            allow_websocket: true,
+            transport: "tcp".to_owned(),
+            remote_config: true,
+            audio: false,
+            image_quality: "low".to_owned(),
             hide_powered_by: false,
             default_settings: Default::default(),
             override_settings: Default::default(),
@@ -264,10 +277,24 @@ pub(crate) fn custom_config(s: &GenSettings, c: &ClientConfig) -> Value {
     for (k, v) in &s.override_settings {
         over.insert(k.clone(), json!(v));
     }
+    // What the form chose, which the default settings typed in below may still change.
     let mut defaults = Map::new();
-    if s.allow_websocket {
-        defaults.insert("allow-websocket".into(), json!("Y"));
+    match s.transport.as_str() {
+        "tcp" => {
+            defaults.insert("disable-udp".into(), json!("Y"));
+        }
+        "websocket" => {
+            defaults.insert("allow-websocket".into(), json!("Y"));
+        }
+        _ => {}
     }
+    if s.remote_config {
+        defaults.insert("allow-remote-config-modification".into(), json!("Y"));
+    }
+    if !s.audio {
+        defaults.insert("enable-audio".into(), json!("N"));
+    }
+    defaults.insert("image-quality".into(), json!(s.image_quality));
     for (k, v) in &s.default_settings {
         defaults.insert(k.clone(), json!(v));
     }
@@ -867,6 +894,12 @@ pub(crate) async fn put_settings(
     if !s.android_package.is_empty() && !valid_package(&s.android_package) {
         return Err(ApiError::msg("The Android package is a name like com.example.desk"));
     }
+    if !TRANSPORTS.contains(&s.transport.as_str()) {
+        return Err(ApiError::msg("The connection is tcp, udp or websocket"));
+    }
+    if !IMAGE_QUALITIES.contains(&s.image_quality.as_str()) {
+        return Err(ApiError::msg("The image quality is best, balanced or low"));
+    }
     check_options(&s.default_settings)?;
     check_options(&s.override_settings)?;
     yd.db
@@ -1151,6 +1184,20 @@ mod tests {
         assert_eq!(v["override-settings"]["hide-powered-by-me"], "Y");
         assert_eq!(v["override-settings"]["enable-clipboard"], "N");
         assert!(v["override-settings"].get("relay-server").is_none());
+        // The form's defaults: UDP off, remote changes allowed, no sound, speed first.
+        assert_eq!(
+            v["default-settings"],
+            json!({
+                "disable-udp": "Y",
+                "allow-remote-config-modification": "Y",
+                "enable-audio": "N",
+                "image-quality": "low",
+            })
+        );
+        let ws = GenSettings { transport: "websocket".into(), audio: true, ..s };
+        let v = custom_config(&ws, &c);
         assert_eq!(v["default-settings"]["allow-websocket"], "Y");
+        assert!(v["default-settings"].get("disable-udp").is_none());
+        assert!(v["default-settings"].get("enable-audio").is_none());
     }
 }

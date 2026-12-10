@@ -4,6 +4,7 @@ import { errorText, t, type Key } from './i18n'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
 import {
@@ -29,7 +30,10 @@ import { useLoader } from './useLoader'
 interface GenSettings {
   app_name: string
   android_package: string
-  allow_websocket: boolean
+  transport: string
+  remote_config: boolean
+  audio: boolean
+  image_quality: string
   hide_powered_by: boolean
   default_settings: Record<string, string>
   override_settings: Record<string, string>
@@ -143,7 +147,10 @@ function GenForm(props: { data: Overview; onSaved: () => void }) {
   const s = props.data.settings
   const [appName, setAppName] = useState(s.app_name)
   const [androidPackage, setAndroidPackage] = useState(s.android_package)
-  const [websocket, setWebsocket] = useState(s.allow_websocket)
+  const [transport, setTransport] = useState(s.transport)
+  const [remoteConfig, setRemoteConfig] = useState(s.remote_config)
+  const [audio, setAudio] = useState(s.audio)
+  const [quality, setQuality] = useState(s.image_quality)
   const [hidePoweredBy, setHidePoweredBy] = useState(s.hide_powered_by)
   const [defaults, setDefaults] = useState(toLines(s.default_settings))
   const [overrides, setOverrides] = useState(toLines(s.override_settings))
@@ -156,7 +163,10 @@ function GenForm(props: { data: Overview; onSaved: () => void }) {
       await api('PUT', '/api/generator/settings', {
         app_name: appName,
         android_package: androidPackage,
-        allow_websocket: websocket,
+        transport,
+        remote_config: remoteConfig,
+        audio,
+        image_quality: quality,
         hide_powered_by: hidePoweredBy,
         default_settings: fromLines(defaults),
         override_settings: fromLines(overrides),
@@ -192,7 +202,24 @@ function GenForm(props: { data: Overview; onSaved: () => void }) {
             />
           </Field>
         </FieldGrid>
-        <CheckField label={t('genWebsocket')} checked={websocket} onChange={setWebsocket} />
+        <FieldGrid>
+          <Field label={t('genTransport')} hint={t('genTransportHint')}>
+            <NativeSelect className="w-full" value={transport} onChange={(e) => setTransport(e.target.value)}>
+              <NativeSelectOption value="tcp">{t('genTransportTcp')}</NativeSelectOption>
+              <NativeSelectOption value="udp">{t('genTransportUdp')}</NativeSelectOption>
+              <NativeSelectOption value="websocket">{t('genTransportWs')}</NativeSelectOption>
+            </NativeSelect>
+          </Field>
+          <Field label={t('genImageQuality')}>
+            <NativeSelect className="w-full" value={quality} onChange={(e) => setQuality(e.target.value)}>
+              <NativeSelectOption value="low">{t('genQualityLow')}</NativeSelectOption>
+              <NativeSelectOption value="balanced">{t('genQualityBalanced')}</NativeSelectOption>
+              <NativeSelectOption value="best">{t('genQualityBest')}</NativeSelectOption>
+            </NativeSelect>
+          </Field>
+        </FieldGrid>
+        <CheckField label={t('genRemoteConfig')} checked={remoteConfig} onChange={setRemoteConfig} />
+        <CheckField label={t('genAudio')} checked={audio} onChange={setAudio} />
         <CheckField label={t('genHidePoweredBy')} checked={hidePoweredBy} onChange={setHidePoweredBy} />
         <FieldGrid>
           <Field label={t('genDefaults')} hint={t('genDefaultsHint')}>
@@ -201,7 +228,7 @@ function GenForm(props: { data: Overview; onSaved: () => void }) {
               rows={4}
               value={defaults}
               onChange={(e) => setDefaults(e.target.value)}
-              placeholder="enable-audio=N"
+              placeholder="view-style=adaptive"
             />
           </Field>
           <Field label={t('genOverrides')} hint={t('genOverridesHint')}>
