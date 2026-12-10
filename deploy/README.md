@@ -253,13 +253,16 @@ rustdesk --deploy --token <令牌>
 
 只有一台服务器时什么都不用做：hbbs 用 `-r`（compose 里的 `RELAY_HOST`）指定的中继。要加中继，在 **系统设置 → 中继服务器** 里编辑列表。保存后以这里的列表为准；把列表清空即回到 `-r`。
 
-每台中继都要用**同一对密钥**运行 hbbr。把数据目录里的 `id_ed25519` 和 `id_ed25519.pub` 拷到那台机器的某个目录（下面的 `/srv/yu-desk-relay`），然后：
+每台中继都要用本服务器的**公钥**运行 hbbr（不需要私钥）。在那台机器上用 `deploy/relay/` 里的 compose：
 
 ```bash
-docker run -d --name yu-desk-hbbr --network host --restart unless-stopped -v /srv/yu-desk-relay:/root ghcr.io/lochinemak/yu-desk:latest hbbr -k _
+mkdir -p /opt/yu-desk-relay && cd /opt/yu-desk-relay
+# 放入 deploy/relay/docker-compose.yml 和 .env.example
+cp .env.example .env    # KEY 填主服务器数据目录里 id_ed25519.pub 的内容
+docker compose pull && docker compose up -d
 ```
 
-在那台机器上开放 TCP 21117。列表里的地址填客户端能连到的域名或 IP，端口不是 21117 时带上端口。
+在那台机器上开放 TCP 21117。列表里的地址填客户端能连到的域名或 IP，端口不是 21117 时带上端口。客户端用哪台中继由服务器决定，客户端自己填的中继地址不起作用，所以加中继不用改客户端。
 
 - **健康检查**：服务器每 10 秒试连一次每台中继的端口。连不上的中继不再分配新连接，恢复后自动重新使用。全部连不上时仍按列表分配，总比不给客户端中继要好。
 - **就近选择**：知道连接双方大致在哪里、中继也有位置时，选离两边距离之和最短的中继；只知道一方时按这一方选；都不知道（比如都在内网）时轮流使用正在响应的中继。

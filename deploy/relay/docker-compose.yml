@@ -1,0 +1,22 @@
+# yu-desk: an extra relay (hbbr) on a machine of its own, for more bandwidth.
+#
+#   cp .env.example .env    # then fill it in
+#   docker compose pull && docker compose up -d
+#
+# It needs only the server's public key, never its private key. Open TCP 21117 on this
+# machine's firewall (and TCP 21119 only behind an HTTPS reverse proxy for WebSocket clients),
+# then add this machine to System settings → Relay servers in the console.
+
+services:
+  hbbr:
+    image: ${IMAGE:-ghcr.io/lochinemak/yu-desk:latest}
+    container_name: yu-desk-hbbr
+    # Host networking, as for the main server, so the relay sees clients' real addresses.
+    network_mode: host
+    restart: unless-stopped
+    # Only clients configured with this key are relayed.
+    command: hbbr -k ${KEY:?set KEY in .env to the server's public key}
+    environment:
+      # Bandwidth limits in Mb/s; empty keeps hbbr's own (1024 in all, 128 a session).
+      TOTAL_BANDWIDTH: ${TOTAL_BANDWIDTH:-}
+      SINGLE_BANDWIDTH: ${SINGLE_BANDWIDTH:-}
