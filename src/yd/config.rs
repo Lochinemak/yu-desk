@@ -94,6 +94,10 @@ impl Config {
         }
         let git_ref = first_arg(&["GENERATOR_REF"]);
         let workflow = first_arg(&["GENERATOR_WORKFLOW"]);
+        let proxy = first_arg(&["GENERATOR_PROXY"]);
+        if !proxy.is_empty() && reqwest::Proxy::all(proxy.as_str()).is_err() {
+            hbb_common::log::error!("GENERATOR_PROXY is not a valid proxy address; client builds will fail");
+        }
         let db = super::db::default_db_path();
         let dir = match std::path::Path::new(&db).parent() {
             Some(p) if !p.as_os_str().is_empty() => p.join("generator"),
@@ -107,6 +111,7 @@ impl Config {
             api: "https://api.github.com".to_owned(),
             dir,
             poll: std::time::Duration::from_secs(60),
+            proxy: if proxy.is_empty() { None } else { Some(proxy) },
         })
     }
 

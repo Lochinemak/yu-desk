@@ -39,6 +39,11 @@ struct Fake {
     run_polls: usize,
     artifacts: Vec<(u64, String, Vec<u8>)>,
     deleted_artifacts: Vec<u64>,
+    /// Downloads of an artifact that fail before one works; `usize::MAX` never works.
+    blob_failures: std::collections::HashMap<u64, usize>,
+    /// Requests that fail before one works, as over a poor link.
+    list_failures: usize,
+    secret_delete_failures: usize,
     /// Every request carried the token.
     unauthorized: usize,
 }
@@ -114,6 +119,10 @@ async fn put_secret(
 async fn delete_secret(Extension(gh): Extension<Shared>, headers: axum::http::HeaderMap) -> StatusCode {
     authorized(&gh, &headers);
     let mut s = gh.state.lock().unwrap();
+    if s.secret_delete_failures > 0 {
+        s.secret_delete_failures -= 1;
+        return StatusCode::BAD_GATEWAY;
+    }
     s.secret = None;
     s.secret_deleted += 1;
     StatusCode::NO_CONTENT
@@ -142,6 +151,14 @@ async fn dispatch(
     if platforms.contains("android-arm64") {
         s.artifacts.push((12, "yd-android-arm64".into(), artifact_zip(&key, &[("rustdesk-1.5.3-aarch64.apk", b"apk")])));
     }
+    // Built, but its download never gets through.
+    if platforms.contains("macos-x64") {
+        s.artifacts.push((14, "yd-macos-x64".into(), artifact_zip(&key, &[("rustdesk-1.5.3-x86_64.dmg", b"dmg")])));
+        s.blob_failures.insert(14, usize::MAX);
+    }
+    s.blob_failures.insert(11, 2);
+    s.list_failures = 1;
+    s.secret_delete_failures = 1;
     // Left by another workflow: not ours to take.
     s.artifacts.push((13, "bridge-artifact".into(), Vec::new()));
     s.dispatched = Some(body);
@@ -182,16 +199,20 @@ async fn jobs(Extension(gh): Extension<Shared>, headers: axum::http::HeaderMap) 
     ]}))
 }
 
-async fn artifacts(Extension(gh): Extension<Shared>, headers: axum::http::HeaderMap) -> Json<Value> {
+async fn artifacts(Extension(gh): Extension<Shared>, headers: axum::http::HeaderMap) -> Response {
     authorized(&gh, &headers);
-    let s = gh.state.lock().unwrap();
+    let mut s = gh.state.lock().unwrap();
+    if s.list_failures > 0 {
+        s.list_failures -= 1;
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     let list: Vec<Value> = s
         .artifacts
         .iter()
         .filter(|a| !s.deleted_artifacts.contains(&a.0))
         .map(|a| json!({ "id": a.0, "name": a.1 }))
         .collect();
-    Json(json!({ "artifacts": list }))
+    Json(json!({ "artifacts": list })).into_response()
 }
 
 /// GitHub sends the zip from somewhere else.
@@ -205,7 +226,15 @@ async fn artifact_zip_redirect(
 }
 
 async fn blob(Extension(gh): Extension<Shared>, Path(id): Path<u64>) -> Response {
-    let s = gh.state.lock().unwrap();
+    let mut s = gh.state.lock().unwrap();
+    if let Some(left) = s.blob_failures.get_mut(&id) {
+        if *left > 0 {
+            if *left != usize::MAX {
+                *left -= 1;
+            }
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    }
     match s.artifacts.iter().find(|a| a.0 == id) {
         Some(a) => a.2.clone().into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
@@ -261,6 +290,7 @@ async fn builds_a_client_privately() {
         api,
         dir: store.path().to_path_buf(),
         poll: Duration::from_millis(50),
+        proxy: None,
     };
     let h = harness_with(None, "https://desk.example.com", Some(cfg)).await;
     // hbbs's key pair, as it keeps it.
@@ -308,10 +338,10 @@ async fn builds_a_client_privately() {
     assert_eq!(v["settings"]["app_name"], "Yu Desk");
 
     let v = call(&h, Method::POST, "/api/generator/builds", &admin, Some(json!({
-        "platforms": ["windows-x64", "android-arm64", "macos-arm64", "beos"],
+        "platforms": ["windows-x64", "android-arm64", "macos-arm64", "macos-x64", "beos"],
     }))).await;
     let id = v["id"].as_str().unwrap().to_owned();
-    assert_eq!(v["platforms"], json!(["windows-x64", "macos-arm64", "android-arm64"]));
+    assert_eq!(v["platforms"], json!(["windows-x64", "macos-arm64", "macos-x64", "android-arm64"]));
     assert!(v.get("out_key").is_none() && v.get("download_token").is_none(), "{v}");
     // One at a time.
     let v = call(&h, Method::POST, "/api/generator/builds", &admin, Some(json!({ "platforms": ["windows-x64"] }))).await;
@@ -322,7 +352,7 @@ async fn builds_a_client_privately() {
         let d = s.dispatched.as_ref().unwrap();
         // The run is told only the build id and the platforms.
         assert_eq!(d["ref"], "yu-desk");
-        assert_eq!(d["inputs"], json!({ "build_id": id, "platforms": "windows-x64,macos-arm64,android-arm64" }));
+        assert_eq!(d["inputs"], json!({ "build_id": id, "platforms": "windows-x64,macos-arm64,macos-x64,android-arm64" }));
         let b = s.secret.as_ref().unwrap();
         assert_eq!(b["key"], base64::encode(pk));
         assert_eq!(b["app_name"], "Yu Desk");
@@ -350,7 +380,11 @@ async fn builds_a_client_privately() {
     }
     assert_eq!(build["status"], "done", "{build}");
     assert_eq!(build["run_url"], "https://github.example/77");
-    assert_eq!(build["message"], "Not built: macos-arm64 (failed jobs: macos (arm64))");
+    // The poor link cost only the download that never got through.
+    assert_eq!(
+        build["message"],
+        "Not built: macos-arm64 (failed jobs: macos (arm64)); Could not download from GitHub: macos-x64"
+    );
     let files = build["files"].as_array().unwrap();
     assert_eq!(files.len(), 2, "{build}");
     assert_eq!(files[0]["name"], "Yu-Desk-1.5.3-x86_64.exe");
@@ -383,10 +417,52 @@ async fn builds_a_client_privately() {
 
     // Removing the build removes its files.
     assert!(store.path().join(&id).join("Yu-Desk-1.5.3-x86_64.exe").exists());
+    // Nothing is left of the download that failed.
+    assert!(!store.path().join(&id).join(".14.zip").exists());
     let v = call(&h, Method::DELETE, &format!("/api/generator/builds/{id}"), &admin, None).await;
     assert_eq!(v["builds"], json!([]));
     assert!(!store.path().join(&id).exists());
     assert_eq!(h.http.get(h.url(url)).send().await.unwrap().status(), 404);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn builds_through_the_proxy() {
+    // GitHub can only be reached through the proxy, which here forwards to the stand-in.
+    let (proxy, gh) = fake_github();
+    let store = tempfile::tempdir().unwrap();
+    let cfg = GeneratorConfig {
+        repo: REPO.into(),
+        token: TOKEN.into(),
+        git_ref: "yu-desk".into(),
+        workflow: "yu-desk-build.yml".into(),
+        api: "http://github.invalid".into(),
+        dir: store.path().to_path_buf(),
+        poll: Duration::from_millis(50),
+        proxy: Some(proxy),
+    };
+    let h = harness_with(None, "https://desk.example.com", Some(cfg)).await;
+    let (pk, sk) = sign::gen_keypair();
+    std::fs::write(&h.yd.cfg.key_file, base64::encode(pk)).unwrap();
+    std::fs::write(h.yd.cfg.key_file.with_extension(""), base64::encode(&sk)).unwrap();
+    let admin = h.login("admin", ADMIN_PASSWORD).await;
+    call(&h, Method::PUT, "/api/generator/settings", &admin, Some(json!({
+        "app_name": "Yu Desk", "android_package": "com.example.yudesk",
+    }))).await;
+    let v = call(&h, Method::POST, "/api/generator/builds", &admin, Some(json!({ "platforms": ["android-arm64"] }))).await;
+    assert!(v.get("error").is_none(), "{v}");
+    let mut build = Value::Null;
+    for _ in 0..200 {
+        build = call(&h, Method::GET, "/api/generator", &admin, None).await["builds"][0].clone();
+        if build["status"] == "done" || build["status"] == "failed" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(build["status"], "done", "{build}");
+    assert_eq!(build["files"][0]["name"], "Yu-Desk-1.5.3-aarch64.apk");
+    let s = gh.state.lock().unwrap();
+    assert!(s.secret.is_none());
+    assert_eq!(s.unauthorized, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

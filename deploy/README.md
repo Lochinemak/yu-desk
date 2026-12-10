@@ -118,7 +118,7 @@ fork 可以是公开的（公开仓库的 Actions 免费，包括 macOS）。你
 
 1. Fork `https://github.com/Lochinemak/rustdesk`（基于 RustDesk 1.5.3，`yu-desk` 分支加了构建工作流，以及让 Android 版读取内置配置的改动）。在 fork 的 Settings 里把默认分支设为 `yu-desk`（手动触发的工作流必须在默认分支上），并在 Actions 页启用工作流。
 2. 在 GitHub 的 Settings → Developer settings → Fine-grained tokens 新建一个令牌：只选这个 fork；权限 Actions 读写、Secrets 读写、Contents 只读。
-3. 在 `.env` 里填 `GENERATOR_REPO=<你的用户名>/rustdesk` 和 `GENERATOR_TOKEN=<令牌>`，重启 hbbs。
+3. 在 `.env` 里填 `GENERATOR_REPO=<你的用户名>/rustdesk` 和 `GENERATOR_TOKEN=<令牌>`，重启 hbbs。服务器访问 GitHub 慢或不稳时，再填 `GENERATOR_PROXY`（见下）。
 4. （可选）Android 签名：没有时 APK 用调试密钥签名，能装，但每次构建的签名都不同，更新时要先卸载旧版。要正式签名，在 fork 的 Actions 机密里加 `ANDROID_SIGNING_KEY`（base64 编码的 keystore）、`ANDROID_ALIAS`、`ANDROID_KEY_STORE_PASSWORD`、`ANDROID_KEY_PASSWORD`。keystore 要自己保管好，丢了就再也发不了能覆盖安装的更新。
 
 然后在控制台里：
@@ -133,6 +133,8 @@ fork 可以是公开的（公开仓库的 Actions 免费，包括 macOS）。你
 - 产物没有代码签名：Windows 会弹 SmartScreen 提示，macOS 版只做了临时签名、没有公证，第一次要在“访达”里右键 → 打开（或运行 `xattr -dr com.apple.quarantine /Applications/RustDesk.app`）。
 - 生成的客户端只信任本服务器的公钥。换了 `id_ed25519` 后要重新构建。
 - 下载链接带随机令牌，不登录也能下载，可以直接发给要安装的人；删除构建后链接失效。
+
+**访问 GitHub 的代理。** 取回产物要从 GitHub 的存储（`*.blob.core.windows.net`）下载几十 MB，国内服务器常常很慢。`GENERATOR_PROXY` 只给生成器用，不影响登录等其他请求，支持 `http://`、`https://` 和 `socks5://`（如 `socks5://127.0.0.1:1080`，也可带 `用户名:密码@`）。请求经代理走端到端 TLS，代理看不到令牌和内容。没有代理时，服务器会把查询、下载和删除各重试几次，一个平台下载失败也不影响其他平台，记录里会写明。`ghfast.top` 这类 GitHub 加速前缀不适用：它们不转发 API 和产物存储的地址，而且令牌不能交给第三方。
 
 ### 地址簿
 
@@ -299,6 +301,7 @@ docker exec -it yu-desk-hbbs rustdesk-utils set_password admin '<新密码>'
 | `GEOIP_DB` | 自备的 IP 位置库（`.mmdb`）。设置后不再自动下载 |
 | `GENERATOR_REPO` / `GENERATOR_TOKEN` | 客户端生成器用的 fork（`用户名/仓库`）和 GitHub 令牌，见“客户端生成器” |
 | `GENERATOR_REF`、`GENERATOR_WORKFLOW` | fork 上运行的分支（默认 `yu-desk`）和工作流文件（默认 `yu-desk-build.yml`） |
+| `GENERATOR_PROXY` | 生成器访问 GitHub 用的代理（`http://`、`https://` 或 `socks5://`），见“客户端生成器” |
 
 ## 6. 本地开发
 

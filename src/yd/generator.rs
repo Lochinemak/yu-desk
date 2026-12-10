@@ -56,6 +56,10 @@ const MAX_BUILD_TIME: Duration = Duration::from_secs(6 * 3600);
 const FIND_RUN_TIME: Duration = Duration::from_secs(300);
 /// Checks in a row that may fail before a running build is given up.
 const MAX_POLL_FAILURES: u32 = 30;
+/// Tries of a request that is safe to repeat, such as a download over a poor link.
+const MAX_ATTEMPTS: u32 = 5;
+/// A connection that sends nothing for this long is dropped, and the request retried.
+const STALL_TIME: Duration = Duration::from_secs(120);
 pub(crate) const PLATFORMS: [&str; 4] = ["windows-x64", "macos-arm64", "macos-x64", "android-arm64"];
 
 /// Where the builds are made, from the environment.
@@ -71,8 +75,10 @@ pub(crate) struct GeneratorConfig {
     pub(crate) api: String,
     /// Where finished builds are kept.
     pub(crate) dir: PathBuf,
-    /// How often a running build is checked.
+    /// How often a running build is checked; retries wait a multiple of it, up to 10 s.
     pub(crate) poll: Duration,
+    /// `http://`, `https://` or `socks5://` proxy for reaching GitHub.
+    pub(crate) proxy: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -308,11 +314,42 @@ struct GitHub<'a> {
 
 impl<'a> GitHub<'a> {
     fn new(cfg: &'a GeneratorConfig) -> ResultType<Self> {
-        let http = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(20))
-            .user_agent("yu-desk")
-            .build()?;
-        Ok(Self { cfg, http })
+            .read_timeout(STALL_TIME)
+            .user_agent("yu-desk");
+        if let Some(proxy) = &cfg.proxy {
+            let proxy = reqwest::Proxy::all(proxy.as_str())
+                .map_err(|err| anyhow!("GENERATOR_PROXY is not a valid proxy address: {err}"))?;
+            builder = builder.proxy(proxy);
+        }
+        Ok(Self { cfg, http: builder.build()? })
+    }
+
+    /// Runs `f` until it succeeds, up to `MAX_ATTEMPTS` times: only for requests that do
+    /// the same thing however often they are sent.
+    async fn retry<T, F, Fut>(&self, what: &str, mut f: F) -> ResultType<T>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = ResultType<T>>,
+    {
+        let mut attempt = 1;
+        loop {
+            match f().await {
+                Ok(v) => return Ok(v),
+                Err(err) if attempt < MAX_ATTEMPTS => {
+                    log::warn!("{what} failed, try {attempt} of {MAX_ATTEMPTS}: {err:#}");
+                    tokio::time::sleep(self.cfg.poll.min(Duration::from_secs(10)) * attempt).await;
+                    attempt += 1;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    }
+
+    async fn get(&self, path: &str) -> ResultType<Value> {
+        self.retry(&format!("GET {path}"), || self.send(self.req(reqwest::Method::GET, path)))
+            .await
     }
 
     fn req(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
@@ -339,7 +376,7 @@ impl<'a> GitHub<'a> {
     }
 
     async fn set_secret(&self, value: &str) -> ResultType<()> {
-        let pk = self.send(self.req(reqwest::Method::GET, "actions/secrets/public-key")).await?;
+        let pk = self.get("actions/secrets/public-key").await?;
         let key = base64::decode(pk["key"].as_str().unwrap_or_default())?;
         let key = box_::PublicKey::from_slice(&key).ok_or_else(|| anyhow!("GitHub sent a malformed key"))?;
         let sealed = sealedbox::seal(value.as_bytes(), &key);
@@ -352,12 +389,15 @@ impl<'a> GitHub<'a> {
     }
 
     async fn delete_secret(&self) -> ResultType<()> {
-        let resp = self
-            .req(reqwest::Method::DELETE, &format!("actions/secrets/{SECRET}"))
-            .send()
-            .await?;
+        let path = format!("actions/secrets/{SECRET}");
+        self.retry("Deleting the build secret", || self.delete(&path)).await
+    }
+
+    /// Deletes what `path` names; it being gone already is fine.
+    async fn delete(&self, path: &str) -> ResultType<()> {
+        let resp = self.req(reqwest::Method::DELETE, path).send().await?;
         if !resp.status().is_success() && resp.status() != reqwest::StatusCode::NOT_FOUND {
-            bail!("GitHub answered {} to deleting the secret", resp.status());
+            bail!("GitHub answered {} to deleting {path}", resp.status());
         }
         Ok(())
     }
@@ -380,12 +420,9 @@ impl<'a> GitHub<'a> {
     /// The run started for build `id`, by the title the workflow gives it.
     async fn find_run(&self, id: &str) -> ResultType<Option<(u64, String)>> {
         let runs = self
-            .send(self.req(
-                reqwest::Method::GET,
-                &format!(
-                    "actions/workflows/{}/runs?event=workflow_dispatch&per_page=30",
-                    self.cfg.workflow
-                ),
+            .get(&format!(
+                "actions/workflows/{}/runs?event=workflow_dispatch&per_page=30",
+                self.cfg.workflow
             ))
             .await?;
         let title = format!("yu-desk build {id}");
@@ -400,14 +437,12 @@ impl<'a> GitHub<'a> {
     }
 
     async fn run(&self, run_id: u64) -> ResultType<Value> {
-        self.send(self.req(reqwest::Method::GET, &format!("actions/runs/{run_id}"))).await
+        self.get(&format!("actions/runs/{run_id}")).await
     }
 
     /// Names of the jobs that did not succeed.
     async fn failed_jobs(&self, run_id: u64) -> ResultType<Vec<String>> {
-        let jobs = self
-            .send(self.req(reqwest::Method::GET, &format!("actions/runs/{run_id}/jobs?per_page=100")))
-            .await?;
+        let jobs = self.get(&format!("actions/runs/{run_id}/jobs?per_page=100")).await?;
         Ok(jobs["jobs"]
             .as_array()
             .into_iter()
@@ -425,12 +460,7 @@ impl<'a> GitHub<'a> {
 
     /// `(id, name)` of the run's artifacts.
     async fn artifacts(&self, run_id: u64) -> ResultType<Vec<(u64, String)>> {
-        let list = self
-            .send(self.req(
-                reqwest::Method::GET,
-                &format!("actions/runs/{run_id}/artifacts?per_page=100"),
-            ))
-            .await?;
+        let list = self.get(&format!("actions/runs/{run_id}/artifacts?per_page=100")).await?;
         Ok(list["artifacts"]
             .as_array()
             .into_iter()
@@ -441,10 +471,22 @@ impl<'a> GitHub<'a> {
 
     /// Saves an artifact's zip to `path`. GitHub redirects to its storage, and the client
     /// drops the token on the way there.
+    /// Each try starts over, with a fresh link from GitHub.
     async fn download(&self, artifact: u64, path: &std::path::Path) -> ResultType<()> {
+        let result = self
+            .retry(&format!("Downloading artifact {artifact}"), || self.download_once(artifact, path))
+            .await;
+        if result.is_err() {
+            let _ = std::fs::remove_file(path);
+        }
+        result
+    }
+
+    async fn download_once(&self, artifact: u64, path: &std::path::Path) -> ResultType<()> {
+        // A slow link may take long; one that stalls is cut off by the read timeout.
         let mut resp = self
             .req(reqwest::Method::GET, &format!("actions/artifacts/{artifact}/zip"))
-            .timeout(Duration::from_secs(3600))
+            .timeout(MAX_BUILD_TIME)
             .send()
             .await?;
         if !resp.status().is_success() {
@@ -459,10 +501,8 @@ impl<'a> GitHub<'a> {
     }
 
     async fn delete_artifact(&self, artifact: u64) -> ResultType<()> {
-        self.req(reqwest::Method::DELETE, &format!("actions/artifacts/{artifact}"))
-            .send()
-            .await?;
-        Ok(())
+        let path = format!("actions/artifacts/{artifact}");
+        self.retry(&format!("Deleting artifact {artifact}"), || self.delete(&path)).await
     }
 }
 
@@ -535,6 +575,24 @@ fn output_name(app_name: &str, name: &str) -> String {
 }
 
 /// Unpacks one artifact's zip into `dir`.
+/// Downloads, decrypts and checks one platform's artifact into `dir`.
+async fn fetch(
+    gh: &GitHub<'_>,
+    artifact: u64,
+    platform: &str,
+    app_name: &str,
+    key: &[u8; 32],
+    dir: &std::path::Path,
+) -> ResultType<Vec<BuildFile>> {
+    let zip_path = dir.join(format!(".{artifact}.zip"));
+    gh.download(artifact, &zip_path).await?;
+    let (platform, app_name, key, dir, zip2) =
+        (platform.to_owned(), app_name.to_owned(), *key, dir.to_path_buf(), zip_path.clone());
+    let unpacked = tokio::task::spawn_blocking(move || unpack(&zip2, &key, &platform, &app_name, &dir)).await;
+    let _ = tokio::fs::remove_file(&zip_path).await;
+    unpacked?
+}
+
 fn unpack(zip_path: &std::path::Path, key: &[u8; 32], platform: &str, app_name: &str, dir: &std::path::Path) -> ResultType<Vec<BuildFile>> {
     let mut archive = zip::ZipArchive::new(std::fs::File::open(zip_path)?)?;
     let mut manifest = Vec::new();
@@ -655,7 +713,14 @@ async fn drive_inner(yd: &Yd, id: &str) -> ResultType<()> {
         }
         tokio::time::sleep(cfg.poll).await;
     };
-    gh.delete_secret().await?;
+    // Kept going if this fails: the builds are still worth fetching, and the record says so.
+    let secret_left = match gh.delete_secret().await {
+        Ok(()) => false,
+        Err(err) => {
+            log::warn!("Failed to delete the secret of client build {id}: {err:#}");
+            true
+        }
+    };
     if update(yd, id, |b| b.status = "collecting".into()).await?.is_none() {
         return Ok(());
     }
@@ -665,16 +730,20 @@ async fn drive_inner(yd: &Yd, id: &str) -> ResultType<()> {
     let dir = build_dir(cfg, id);
     tokio::fs::create_dir_all(&dir).await?;
     let mut files = Vec::new();
+    // Built, but not fetched: one platform failing does not cost the others.
+    let mut unfetched = Vec::new();
     for (artifact, name) in gh.artifacts(run_id).await? {
         let Some(platform) = name.strip_prefix("yd-") else {
             continue;
         };
-        let zip_path = dir.join(format!(".{artifact}.zip"));
-        gh.download(artifact, &zip_path).await?;
-        let (platform, app_name, dir2, zip2) = (platform.to_owned(), build.app_name.clone(), dir.clone(), zip_path.clone());
-        let unpacked = tokio::task::spawn_blocking(move || unpack(&zip2, &key, &platform, &app_name, &dir2)).await?;
-        let _ = tokio::fs::remove_file(&zip_path).await;
-        files.extend(unpacked?);
+        match fetch(&gh, artifact, platform, &build.app_name, &key, &dir).await {
+            Ok(unpacked) => files.extend(unpacked),
+            Err(err) => {
+                log::warn!("Failed to fetch {name} of client build {id}: {err:#}");
+                unfetched.push(platform.to_owned());
+                continue;
+            }
+        }
         if let Err(err) = gh.delete_artifact(artifact).await {
             log::warn!("Failed to delete artifact {artifact} from GitHub: {err:#}");
         }
@@ -682,19 +751,27 @@ async fn drive_inner(yd: &Yd, id: &str) -> ResultType<()> {
     let missing: Vec<String> = build
         .platforms
         .iter()
-        .filter(|p| !files.iter().any(|f| &f.platform == *p))
+        .filter(|p| !files.iter().any(|f| &f.platform == *p) && !unfetched.contains(p))
         .cloned()
         .collect();
-    let mut message = String::new();
+    let mut notes = Vec::new();
     if !missing.is_empty() {
         let failed = gh.failed_jobs(run_id).await.unwrap_or_default();
-        message = format!("Not built: {}", missing.join(", "));
+        let mut note = format!("Not built: {}", missing.join(", "));
         if !failed.is_empty() {
-            message.push_str(&format!(" (failed jobs: {})", failed.join(", ")));
+            note.push_str(&format!(" (failed jobs: {})", failed.join(", ")));
         } else if conclusion != "success" {
-            message.push_str(&format!(" (the run ended as {conclusion})"));
+            note.push_str(&format!(" (the run ended as {conclusion})"));
         }
+        notes.push(note);
     }
+    if !unfetched.is_empty() {
+        notes.push(format!("Could not download from GitHub: {}", unfetched.join(", ")));
+    }
+    if secret_left {
+        notes.push(format!("Could not delete the secret {SECRET} from the fork; delete it there by hand"));
+    }
+    let message = notes.join("; ");
     let ok = !files.is_empty();
     update(yd, id, |b| {
         // Cancelled meanwhile: what was fetched is still kept, to be deleted with the record.
@@ -978,6 +1055,24 @@ pub(crate) async fn download(
 mod tests {
     use super::*;
     use aes::cipher::{block_padding::Pkcs7, BlockEncryptMut};
+
+    #[test]
+    fn says_when_the_proxy_is_not_valid() {
+        let mut cfg = GeneratorConfig {
+            repo: "someone/rustdesk".into(),
+            token: "t".into(),
+            git_ref: "yu-desk".into(),
+            workflow: "yu-desk-build.yml".into(),
+            api: "https://api.github.com".into(),
+            dir: PathBuf::from("generator"),
+            poll: Duration::from_secs(60),
+            proxy: Some("socks5://127.0.0.1:1080".into()),
+        };
+        assert!(GitHub::new(&cfg).is_ok());
+        cfg.proxy = Some("http://[proxy".into());
+        let err = GitHub::new(&cfg).err().unwrap();
+        assert!(err.to_string().starts_with("GENERATOR_PROXY is not a valid proxy address"), "{err}");
+    }
 
     #[test]
     fn decrypts_what_openssl_writes() {
