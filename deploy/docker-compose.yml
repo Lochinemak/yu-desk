@@ -33,5 +33,9 @@ services:
     network_mode: host
     restart: unless-stopped
     command: hbbr -k _
+    environment:
+      # Bandwidth limits in Mb/s; empty keeps hbbr's own (1024 in all, 128 a session).
+      TOTAL_BANDWIDTH: ${TOTAL_BANDWIDTH:-}
+      SINGLE_BANDWIDTH: ${SINGLE_BANDWIDTH:-}
     volumes:
       - ${DATA_DIR:-./data}:/root
