@@ -869,3 +869,53 @@ async fn registered_on_a_connection() {
     let passed_on = tcp.next_timeout(5000).await.unwrap().unwrap();
     assert!(is_connection_request(&passed_on));
 }
+
+/// Two machines behind the same router, both registered over TCP (UDP turned off): asked for
+/// a connection, the server has the target report its address on the LAN and hands that to
+/// the asker, so the two connect directly instead of through the relay.
+#[tokio::test(flavor = "multi_thread")]
+async fn same_network_over_tcp_connects_directly() {
+    let server = start_server().await;
+    let addr: SocketAddr = format!("127.0.0.1:{}", server.port).parse().unwrap();
+    let target = "300000011";
+    let mut registration = FramedStream::new(addr, None, 5000).await.unwrap();
+    registration
+        .send(&register_pk(target, "", b"wire-test-lan-device", b"a-public-key"))
+        .await
+        .unwrap();
+    let reply = next_message(&mut registration).await.expect("no reply to the registration");
+    assert!(matches!(reply.union, Some(rendezvous_message::Union::RegisterPkResponse(_))));
+
+    // Both are seen at the same address, so the target is asked where it is on the LAN.
+    let mut asker = request_connection(&server, target).await;
+    let asked = registration.next_timeout(5000).await.unwrap().unwrap();
+    let Some(rendezvous_message::Union::FetchLocalAddr(fla)) =
+        RendezvousMessage::parse_from_bytes(&asked).unwrap().union
+    else {
+        panic!(
+            "not asked for the local address: {:?}",
+            RendezvousMessage::parse_from_bytes(&asked).unwrap().union
+        );
+    };
+
+    // It answers on a new connection, as the client does, naming its LAN address.
+    let lan: SocketAddr = "192.168.1.20:52000".parse().unwrap();
+    let mut answer = FramedStream::new(addr, None, 5000).await.unwrap();
+    let mut msg = RendezvousMessage::new();
+    msg.set_local_addr(LocalAddr {
+        id: target.to_owned(),
+        socket_addr: fla.socket_addr.clone(),
+        local_addr: hbb_common::AddrMangle::encode(lan).into(),
+        relay_server: fla.relay_server.clone(),
+        version: "1.5.3".to_owned(),
+        ..Default::default()
+    });
+    answer.send(&msg).await.unwrap();
+
+    let reply = next_message(&mut asker).await.expect("the asker got no answer");
+    let Some(rendezvous_message::Union::PunchHoleResponse(r)) = reply.union else {
+        panic!("unexpected reply {reply:?}");
+    };
+    assert!(r.is_local(), "{r:?}");
+    assert_eq!(hbb_common::AddrMangle::decode(&r.socket_addr), lan);
+}

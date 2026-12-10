@@ -975,7 +975,9 @@ impl RendezvousServer {
             }
             let same_intranet: bool = !ws
                 && (peer_is_lan && is_lan || {
-                    match (peer_addr, addr) {
+                    // A device registered on a connection is kept as IPv4, while the asker
+                    // may arrive IPv4-mapped on the dual-stack listener: compare them alike.
+                    match (try_into_v4(peer_addr), try_into_v4(addr)) {
                         (SocketAddr::V4(a), SocketAddr::V4(b)) => a.ip() == b.ip(),
                         (SocketAddr::V6(a), SocketAddr::V6(b)) => a.ip() == b.ip(),
                         _ => false,
