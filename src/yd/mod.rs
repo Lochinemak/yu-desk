@@ -62,7 +62,8 @@ pub(crate) struct Inner {
     pub(crate) cfg: Config,
     pub(crate) db: Db,
     pub(crate) pm: PeerMap,
-    pub(crate) oidc: Option<oidc::Provider>,
+    /// The sign-on provider in use; the console can replace it while the server runs.
+    pub(crate) oidc_slot: std::sync::RwLock<Option<Arc<oidc::Provider>>>,
     pub(crate) limiter: limiter::Limiter,
     pub(crate) live: live::Live,
     pub(crate) tfa: tfa::Pending,
@@ -89,7 +90,11 @@ impl Yd {
     /// Opens the database and prepares the services, without listening anywhere yet.
     pub(crate) async fn new(cfg: Config, db_path: &str, pm: PeerMap) -> ResultType<Self> {
         let db = Db::open(db_path).await?;
-        let oidc = cfg.oidc.clone().map(oidc::Provider::new).transpose()?;
+        let oidc = oidc::load(&db, cfg.oidc.as_ref())
+            .await?
+            .map(oidc::Provider::new)
+            .transpose()?
+            .map(Arc::new);
         let relay_args = crate::common::get_servers(&crate::common::get_arg("relay-servers"), "relay-servers");
         let relays = relay::Relays::new(&relay_args, relay::load(&db).await?);
         let cors = std::sync::RwLock::new(cors::load(&db).await?);
@@ -97,7 +102,7 @@ impl Yd {
             cfg,
             db,
             pm,
-            oidc,
+            oidc_slot: std::sync::RwLock::new(oidc),
             limiter: Default::default(),
             live: Default::default(),
             tfa: Default::default(),
@@ -123,11 +128,12 @@ impl Yd {
         let yd = Self::new(cfg, &db::default_db_path(), pm).await?;
         let listener = crate::common::listen_tcp(bind_addr, yd.cfg.api_port).await?;
         log::info!("Listening on tcp {} for the API and web console", listener.local_addr()?);
-        match &yd.cfg.oidc {
-            Some(oidc) => log::info!("Single sign-on: {} ({})", oidc.name, oidc.issuer),
+        let oidc = yd.oidc();
+        match &oidc {
+            Some(oidc) => log::info!("Single sign-on: {} ({})", oidc.cfg.name, oidc.cfg.issuer),
             None => log::info!("Single sign-on: not configured"),
         }
-        if yd.cfg.oidc.is_some() && yd.cfg.public_url.is_empty() {
+        if oidc.is_some() && yd.cfg.public_url.is_empty() {
             log::warn!(
                 "PUBLIC_URL is not set: the sign-on callback address is taken from what each client reports"
             );
@@ -180,12 +186,17 @@ impl Yd {
                 if let Err(err) = audit::purge(&housekeeping).await {
                     log::warn!("Failed to purge old audit records: {err}");
                 }
-                if let Some(oidc) = &housekeeping.oidc {
+                if let Some(oidc) = housekeeping.oidc() {
                     oidc.purge();
                 }
             }
         });
         Ok(yd)
+    }
+
+    /// The sign-on provider in use, if any.
+    pub(crate) fn oidc(&self) -> Option<Arc<oidc::Provider>> {
+        self.oidc_slot.read().unwrap().clone()
     }
 
     /// A fresh install has nobody who could sign in, so the first start creates an admin.

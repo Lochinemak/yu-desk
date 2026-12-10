@@ -110,7 +110,8 @@ impl Yd {
 
 pub(crate) async fn login_options(Extension(yd): Extension<Yd>) -> Json<Vec<String>> {
     let mut options = Vec::new();
-    if let Some(oidc) = &yd.cfg.oidc {
+    if let Some(oidc) = yd.oidc() {
+        let oidc = &oidc.cfg;
         // Current clients read the `common-oidc/` entry, older ones the `oidc/` one.
         options.push(format!(
             "common-oidc/{}",

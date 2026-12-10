@@ -1186,3 +1186,110 @@ fn id_token_checks() {
     let other = json!({ "keys": [{ "kty": "EC", "kid": "another", "x": TEST_KEY_X, "y": TEST_KEY_Y }] });
     assert!(oidc::verify_id_token(&good, &other, "https://id.example/oidc", CLIENT_ID).is_err());
 }
+
+#[tokio::test]
+async fn oidc_settings_from_console() {
+    let (idp, cfg) = spawn_idp();
+    let h = harness(None).await;
+    let admin = h.login("admin", ADMIN_PASSWORD).await;
+    let (_, options) = h.json(Method::GET, "/api/login-options", "", None).await;
+    assert_eq!(options, json!([]));
+    let (_, s) = h.json(Method::GET, "/api/settings/oidc", &admin, None).await;
+    assert_eq!(s["source"], "none");
+    assert_eq!(s["active"], false);
+
+    // A provider that does not answer is not taken.
+    let (_, s) = h
+        .json(
+            Method::PUT,
+            "/api/settings/oidc",
+            &admin,
+            Some(json!({
+                "enabled": true, "issuer": "http://127.0.0.1:1/oidc",
+                "client_id": CLIENT_ID, "client_secret": CLIENT_SECRET,
+            })),
+        )
+        .await;
+    assert!(s["error"].as_str().unwrap().contains("Cannot reach"), "{s}");
+
+    // A Logto endpoint given without `/oidc` gains it; the secret is never shown back.
+    let endpoint = cfg.issuer.trim_end_matches("/oidc").to_owned();
+    let (_, s) = h
+        .json(
+            Method::PUT,
+            "/api/settings/oidc",
+            &admin,
+            Some(json!({
+                "enabled": true, "name": "Logto", "issuer": endpoint,
+                "client_id": CLIENT_ID, "client_secret": CLIENT_SECRET, "auto_register": true,
+            })),
+        )
+        .await;
+    assert_eq!(s["issuer"], cfg.issuer, "{s}");
+    assert_eq!(s["source"], "saved");
+    assert_eq!(s["has_secret"], true);
+    assert_eq!(s["active"], true);
+    assert!(!s.to_string().contains(CLIENT_SECRET));
+    let (_, options) = h.json(Method::GET, "/api/login-options", "", None).await;
+    assert_eq!(options, json!(["common-oidc/[{\"name\":\"Logto\"}]", "oidc/Logto"]));
+
+    // Saving again without a secret keeps the stored one, and sign-in works at once.
+    let (_, s) = h
+        .json(
+            Method::PUT,
+            "/api/settings/oidc",
+            &admin,
+            Some(json!({
+                "enabled": true, "name": "Logto", "issuer": cfg.issuer,
+                "client_id": CLIENT_ID, "auto_register": true,
+            })),
+        )
+        .await;
+    assert_eq!(s["has_secret"], true, "{s}");
+    idp.lock().unwrap().claims = json!({
+        "sub": "logto-user-9", "username": "bob", "email": "bob@example.com", "email_verified": true,
+    });
+    let uuid = b64(b"machine-uid-9");
+    h.register_peer("111222999", b"machine-uid-9").await;
+    let sign_in = h.start_sign_in_from(&idp, "111222999", &uuid, "browser").await;
+    let cookie = sign_in.cookie.clone().unwrap();
+    assert_eq!(h.callback_raw(&sign_in.state, Some(&cookie)).await.0, 302);
+    let done = h.poll(&sign_in.code, "111222999", &uuid).await;
+    assert_eq!(done["user"]["name"], "bob", "{done}");
+
+    // Only full administrators see or change it.
+    let bob = h.yd.db.user_by_name("bob").await.unwrap().unwrap();
+    assert!(!bob.is_admin);
+    let (_, denied) = h.json(Method::GET, "/api/settings/oidc", "", None).await;
+    assert!(denied.get("issuer").is_none());
+
+    // Turned off, the button goes away; reset, it is back to the (empty) environment.
+    let (_, s) = h
+        .json(Method::PUT, "/api/settings/oidc", &admin, Some(json!({ "enabled": false, "issuer": cfg.issuer })))
+        .await;
+    assert_eq!(s["active"], false, "{s}");
+    let (_, options) = h.json(Method::GET, "/api/login-options", "", None).await;
+    assert_eq!(options, json!([]));
+    let (_, s) = h.json(Method::DELETE, "/api/settings/oidc", &admin, None).await;
+    assert_eq!(s["source"], "none", "{s}");
+}
+
+#[tokio::test]
+async fn oidc_settings_saved_win_over_environment() {
+    let (_idp, cfg) = spawn_idp();
+    let h = harness(Some(cfg.clone())).await;
+    let admin = h.login("admin", ADMIN_PASSWORD).await;
+    let (_, s) = h.json(Method::GET, "/api/settings/oidc", &admin, None).await;
+    assert_eq!(s["source"], "env");
+    assert_eq!(s["issuer"], cfg.issuer);
+    assert_eq!(s["has_secret"], true);
+    let (_, s) = h
+        .json(Method::PUT, "/api/settings/oidc", &admin, Some(json!({ "enabled": false })))
+        .await;
+    assert_eq!(s["source"], "saved", "{s}");
+    let loaded = oidc::load(&h.yd.db, Some(&cfg)).await.unwrap();
+    assert!(loaded.is_none());
+    let (_, s) = h.json(Method::DELETE, "/api/settings/oidc", &admin, None).await;
+    assert_eq!(s["source"], "env");
+    assert_eq!(s["active"], true);
+}

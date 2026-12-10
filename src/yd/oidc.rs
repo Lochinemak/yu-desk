@@ -11,10 +11,11 @@
 //! browser that started the sign-in (the web console, recognised by a cookie).
 
 use super::{
+    audit::{self, Op},
     auth,
     config::OidcConfig,
-    db::{NewUser, User, UserPatch, STATUS_NORMAL},
-    http::{auth_body, ApiError, ApiResult, ClientIp, RawBody},
+    db::{Db, NewUser, User, UserPatch, STATUS_NORMAL},
+    http::{auth_body, ApiError, ApiResult, Authed, ClientIp, RawBody},
     Yd,
 };
 use axum::{
@@ -25,7 +26,7 @@ use axum::{
 };
 use hbb_common::{bail, log, tokio::sync::RwLock, ResultType};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
-use serde_derive::Deserialize;
+use serde_derive::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -71,7 +72,7 @@ struct Pending {
 }
 
 pub(crate) struct Provider {
-    cfg: OidcConfig,
+    pub(crate) cfg: OidcConfig,
     http: reqwest::Client,
     meta: RwLock<Option<Arc<Meta>>>,
     jwks: RwLock<Option<Arc<Value>>>,
@@ -521,7 +522,7 @@ pub(crate) async fn http_auth(
     ClientIp(ip): ClientIp,
     body: RawBody,
 ) -> ApiResult<Response> {
-    let Some(provider) = &yd.oidc else {
+    let Some(provider) = yd.oidc() else {
         return Err(ApiError::msg("Single sign-on is not configured"));
     };
     let req: AuthReq = body.json()?;
@@ -679,7 +680,7 @@ pub(crate) async fn http_callback(
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
     let get = |key: &str| params.get(key).map(|x| x.as_str()).unwrap_or_default();
-    let Some(provider) = &yd.oidc else {
+    let Some(provider) = yd.oidc() else {
         return page(false, FAILED, "Single sign-on is not configured.");
     };
     let state = get("state");
@@ -737,7 +738,7 @@ pub(crate) async fn http_callback(
         }
     };
     if same_browser {
-        return yd.finish_sign_in(provider, &code, &claims, &ip).await;
+        return yd.finish_sign_in(&provider, &code, &claims, &ip).await;
     }
 
     // Somebody else may have started this sign-in and sent the link: ask before letting
@@ -779,7 +780,7 @@ pub(crate) async fn http_confirm(
     ClientIp(ip): ClientIp,
     Form(form): Form<HashMap<String, String>>,
 ) -> Response {
-    let Some(provider) = &yd.oidc else {
+    let Some(provider) = yd.oidc() else {
         return page(false, FAILED, "Single sign-on is not configured.");
     };
     let token = form.get("token").map(|x| x.as_str()).unwrap_or_default();
@@ -800,7 +801,7 @@ pub(crate) async fn http_confirm(
         provider.set_outcome(&code, Err("The sign-in was denied".to_owned()));
         return page(false, "已拒绝 / Denied", "该设备没有登录。 The device was not signed in.");
     }
-    yd.finish_sign_in(provider, &code, &claims, &ip).await
+    yd.finish_sign_in(&provider, &code, &claims, &ip).await
 }
 
 #[derive(Deserialize, Default)]
@@ -816,7 +817,7 @@ pub(crate) async fn http_auth_query(
     Extension(yd): Extension<Yd>,
     Query(req): Query<QueryReq>,
 ) -> ApiResult<Json<Value>> {
-    let Some(provider) = &yd.oidc else {
+    let Some(provider) = yd.oidc() else {
         return Err(ApiError::msg("Single sign-on is not configured"));
     };
     let mut pending = provider.pending.lock().unwrap();
@@ -841,4 +842,249 @@ pub(crate) async fn http_auth_query(
         Some(Err(err)) => Err(ApiError::msg(err)),
         None => Err(expired()),
     }
+}
+
+// ------------------------------------------------------------------ settings
+
+/// Where the console keeps the sign-on settings. Once saved they take the place of the
+/// OIDC_* and LOGTO_* environment variables; clearing them goes back to those.
+const KEY: &str = "oidc";
+const DEFAULT_NAME: &str = "Logto";
+
+/// The sign-on settings as the console edits and stores them.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub(crate) struct OidcSettings {
+    pub(crate) enabled: bool,
+    pub(crate) name: String,
+    pub(crate) issuer: String,
+    pub(crate) client_id: String,
+    pub(crate) client_secret: String,
+    pub(crate) scopes: String,
+    pub(crate) auto_register: bool,
+    pub(crate) admin_role: String,
+}
+
+impl OidcSettings {
+    fn from_config(cfg: Option<&OidcConfig>) -> Self {
+        match cfg {
+            Some(c) => Self {
+                enabled: true,
+                name: c.name.clone(),
+                issuer: c.issuer.clone(),
+                client_id: c.client_id.clone(),
+                client_secret: c.client_secret.clone(),
+                scopes: c.scopes.clone(),
+                auto_register: c.auto_register,
+                admin_role: c.admin_role.clone(),
+            },
+            None => Self {
+                auto_register: true,
+                ..Default::default()
+            },
+        }
+    }
+
+    /// What the provider is run with, or nothing when sign-on is off or incomplete.
+    pub(crate) fn config(&self) -> Option<OidcConfig> {
+        if !self.enabled
+            || self.issuer.is_empty()
+            || self.client_id.is_empty()
+            || self.client_secret.is_empty()
+        {
+            return None;
+        }
+        let admin_role = self.admin_role.trim().to_owned();
+        let mut scopes = self.scopes.split_whitespace().collect::<Vec<_>>().join(" ");
+        if scopes.is_empty() {
+            scopes = "openid profile email".to_owned();
+            if !admin_role.is_empty() {
+                scopes.push_str(" roles");
+            }
+        }
+        let name = self.name.trim();
+        Some(OidcConfig {
+            name: if name.is_empty() { DEFAULT_NAME } else { name }.to_owned(),
+            issuer: self.issuer.clone(),
+            client_id: self.client_id.clone(),
+            client_secret: self.client_secret.clone(),
+            scopes,
+            auto_register: self.auto_register,
+            admin_role,
+        })
+    }
+}
+
+async fn saved(db: &Db) -> ResultType<Option<OidcSettings>> {
+    Ok(match db.meta(KEY).await? {
+        Some(x) if !x.is_empty() => Some(serde_json::from_str(&x)?),
+        _ => None,
+    })
+}
+
+/// The settings in force at startup: those saved in the console, else the environment's.
+pub(crate) async fn load(db: &Db, env: Option<&OidcConfig>) -> ResultType<Option<OidcConfig>> {
+    Ok(match saved(db).await? {
+        Some(s) => s.config(),
+        None => env.cloned(),
+    })
+}
+
+/// The settings shown to an administrator: everything but the secret itself.
+fn settings_payload(yd: &Yd, s: &OidcSettings, source: &str) -> Value {
+    let base = if yd.cfg.public_url.is_empty() {
+        String::new()
+    } else {
+        format!("{}/api/oidc/callback", yd.cfg.public_url)
+    };
+    json!({
+        "source": source,
+        "enabled": s.enabled,
+        "name": s.name,
+        "issuer": s.issuer,
+        "client_id": s.client_id,
+        "has_secret": !s.client_secret.is_empty(),
+        "scopes": s.scopes,
+        "auto_register": s.auto_register,
+        "admin_role": s.admin_role,
+        "callback_url": base,
+        "active": yd.oidc().is_some(),
+    })
+}
+
+/// The settings now in force and where they come from: `saved`, `env` or `none`.
+async fn current(yd: &Yd) -> ResultType<(OidcSettings, &'static str)> {
+    if let Some(s) = saved(&yd.db).await? {
+        return Ok((s, "saved"));
+    }
+    let source = if yd.cfg.oidc.is_some() { "env" } else { "none" };
+    Ok((OidcSettings::from_config(yd.cfg.oidc.as_ref()), source))
+}
+
+pub(crate) async fn get_settings(Extension(yd): Extension<Yd>, authed: Authed) -> ApiResult<Json<Value>> {
+    authed.grants.need_super()?;
+    let (s, source) = current(&yd).await?;
+    Ok(Json(settings_payload(&yd, &s, source)))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct SettingsReq {
+    enabled: bool,
+    name: String,
+    issuer: String,
+    client_id: String,
+    /// Left out or empty, the stored secret stays.
+    client_secret: Option<String>,
+    scopes: String,
+    auto_register: bool,
+    admin_role: String,
+}
+
+fn clip(value: &str, max: usize) -> String {
+    value.trim().chars().take(max).collect()
+}
+
+/// Starts a provider for these settings and checks that it answers. A Logto endpoint given
+/// without its `/oidc` path is tried with it as well.
+async fn try_provider(cfg: OidcConfig) -> Result<Provider, String> {
+    let first = Provider::new(cfg.clone()).map_err(|err| err.to_string())?;
+    let err = match first.meta().await {
+        Ok(_) => return Ok(first),
+        Err(err) => err.to_string(),
+    };
+    if !cfg.issuer.ends_with("/oidc") {
+        let mut with_path = cfg;
+        with_path.issuer = format!("{}/oidc", with_path.issuer);
+        if let Ok(second) = Provider::new(with_path) {
+            if second.meta().await.is_ok() {
+                return Ok(second);
+            }
+        }
+    }
+    Err(err)
+}
+
+pub(crate) async fn put_settings(
+    Extension(yd): Extension<Yd>,
+    authed: Authed,
+    ClientIp(ip): ClientIp,
+    body: RawBody,
+) -> ApiResult<Json<Value>> {
+    authed.grants.need_super()?;
+    let req: SettingsReq = body.json()?;
+    let (before, _) = current(&yd).await?;
+    let mut s = OidcSettings {
+        enabled: req.enabled,
+        name: clip(&req.name, 64),
+        issuer: clip(&req.issuer, 512).trim_end_matches('/').to_owned(),
+        client_id: clip(&req.client_id, 255),
+        client_secret: match req.client_secret {
+            Some(x) if !x.trim().is_empty() => clip(&x, 512),
+            _ => before.client_secret,
+        },
+        scopes: clip(&req.scopes, 512),
+        auto_register: req.auto_register,
+        admin_role: clip(&req.admin_role, 128),
+    };
+    let provider = if s.enabled {
+        let issuer_ok = reqwest::Url::parse(&s.issuer)
+            .map(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
+            .unwrap_or(false);
+        if !issuer_ok {
+            return Err(ApiError::msg("The issuer must be an http(s) address"));
+        }
+        if s.client_id.is_empty() {
+            return Err(ApiError::msg("The app ID is required"));
+        }
+        if s.client_secret.is_empty() {
+            return Err(ApiError::msg("The app secret is required"));
+        }
+        let Some(cfg) = s.config() else {
+            return Err(ApiError::internal());
+        };
+        let provider = try_provider(cfg).await.map_err(|err| {
+            ApiError::msg(format!("Cannot reach the sign-on provider: {err}"))
+        })?;
+        // Keep the address that answered, so a Logto endpoint gains its `/oidc`.
+        s.issuer = provider.cfg.issuer.clone();
+        Some(Arc::new(provider))
+    } else {
+        None
+    };
+    yd.db
+        .set_meta(KEY, &serde_json::to_string(&s).map_err(|_| ApiError::internal())?)
+        .await?;
+    audit::console(
+        &yd,
+        &authed.user,
+        &ip,
+        Op::ChangeSettings,
+        "oidc",
+        json!({ "enabled": s.enabled, "issuer": s.issuer, "client_id": s.client_id }),
+    )
+    .await;
+    log::info!(
+        "{} changed single sign-on: {}",
+        authed.user.name,
+        if s.enabled { s.issuer.as_str() } else { "off" }
+    );
+    *yd.oidc_slot.write().unwrap() = provider;
+    Ok(Json(settings_payload(&yd, &s, "saved")))
+}
+
+/// Forgets the settings saved in the console and goes back to the environment's.
+pub(crate) async fn reset_settings(
+    Extension(yd): Extension<Yd>,
+    authed: Authed,
+    ClientIp(ip): ClientIp,
+) -> ApiResult<Json<Value>> {
+    authed.grants.need_super()?;
+    let provider = yd.cfg.oidc.clone().map(Provider::new).transpose()?.map(Arc::new);
+    yd.db.set_meta(KEY, "").await?;
+    audit::console(&yd, &authed.user, &ip, Op::ChangeSettings, "oidc", json!({ "reset": true })).await;
+    log::info!("{} reset single sign-on to the environment's settings", authed.user.name);
+    *yd.oidc_slot.write().unwrap() = provider;
+    let (s, source) = current(&yd).await?;
+    Ok(Json(settings_payload(&yd, &s, source)))
 }

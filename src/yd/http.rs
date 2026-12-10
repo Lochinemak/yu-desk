@@ -164,6 +164,10 @@ pub(crate) fn router(yd: Yd) -> Router {
         .route("/api/relays/test", post(relay::test))
         .route("/api/settings/geoip", get(geoip::get_settings).put(geoip::put_settings))
         .route("/api/settings/geoip/update", post(geoip::update))
+        .route(
+            "/api/settings/oidc",
+            get(oidc::get_settings).put(oidc::put_settings).delete(oidc::reset_settings),
+        )
         .route("/api/settings/web-client", get(cors::get_settings).put(cors::put_settings))
         .route("/api/generator", get(generator::get))
         .route("/api/generator/settings", put(generator::put_settings))

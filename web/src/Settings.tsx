@@ -39,11 +39,164 @@ import { useLoader } from './useLoader'
 export function Settings() {
   return (
     <section>
+      <Sso />
       <Smtp />
       <AdminRoles />
       <Relays />
       <WebClient />
     </section>
+  )
+}
+
+interface OidcSettings {
+  source: 'saved' | 'env' | 'none'
+  enabled: boolean
+  name: string
+  issuer: string
+  client_id: string
+  has_secret: boolean
+  scopes: string
+  auto_register: boolean
+  admin_role: string
+  callback_url: string
+  active: boolean
+}
+
+/** Single sign-on through Logto or another OpenID Connect provider. */
+function Sso() {
+  const { data, error, reload } = useLoader(() => api<OidcSettings>('GET', '/api/settings/oidc'))
+  return (
+    <Section title={t('sso')}>
+      <ErrorText className="mb-3">{error}</ErrorText>
+      {data && <SsoForm key={JSON.stringify(data)} settings={data} onSaved={() => void reload()} />}
+    </Section>
+  )
+}
+
+function SsoForm(props: { settings: OidcSettings; onSaved: () => void }) {
+  const s = props.settings
+  const [enabled, setEnabled] = useState(s.enabled)
+  const [name, setName] = useState(s.name)
+  const [issuer, setIssuer] = useState(s.issuer)
+  const [clientId, setClientId] = useState(s.client_id)
+  const [secret, setSecret] = useState('')
+  const [adminRole, setAdminRole] = useState(s.admin_role)
+  const [scopes, setScopes] = useState(s.scopes)
+  const [autoRegister, setAutoRegister] = useState(s.auto_register)
+  const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const callback = s.callback_url || `${location.origin}/api/oidc/callback`
+
+  async function run(work: () => Promise<void>, done: string) {
+    setBusy(true)
+    setError('')
+    setMessage('')
+    try {
+      await work()
+      setMessage(done)
+      props.onSaved()
+    } catch (err) {
+      setError(errorText(err))
+    }
+    setBusy(false)
+  }
+
+  const save = () =>
+    run(
+      () =>
+        api('PUT', '/api/settings/oidc', {
+          enabled,
+          name: name.trim(),
+          issuer: issuer.trim(),
+          client_id: clientId.trim(),
+          // Left empty, the stored secret stays.
+          client_secret: secret || undefined,
+          scopes: scopes.trim(),
+          auto_register: autoRegister,
+          admin_role: adminRole.trim(),
+        }),
+      t('saved'),
+    )
+
+  const reset = async () => {
+    if (!(await confirmDialog(t('ssoResetConfirm')))) return
+    await run(() => api('DELETE', '/api/settings/oidc'), t('ssoResetDone'))
+  }
+
+  const source = { saved: 'ssoSourceSaved', env: 'ssoSourceEnv', none: 'ssoSourceNone' } as const
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault()
+        void save()
+      }}
+    >
+      <Panel>
+        <Muted>{t('ssoIntro')}</Muted>
+        <Muted>
+          {t(s.active ? 'ssoActive' : 'ssoInactive')} · {t(source[s.source])}
+        </Muted>
+        <CheckField label={t('ssoEnabled')} checked={enabled} onChange={setEnabled} />
+        <FieldGrid>
+          <Field label={t('ssoIssuer')} hint={t('ssoIssuerHint')}>
+            <Input
+              value={issuer}
+              onChange={(e) => setIssuer(e.target.value)}
+              placeholder="https://logto.example.com/oidc"
+              required={enabled}
+            />
+          </Field>
+          <Field label={t('ssoName')} hint={t('ssoNameHint')}>
+            <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Logto" maxLength={64} />
+          </Field>
+          <Field label={t('ssoClientId')}>
+            <Input
+              value={clientId}
+              onChange={(e) => setClientId(e.target.value)}
+              autoComplete="off"
+              required={enabled}
+            />
+          </Field>
+          <Field label={t('ssoClientSecret')} hint={s.has_secret ? t('ssoSecretKept') : undefined}>
+            <Input
+              type="password"
+              value={secret}
+              onChange={(e) => setSecret(e.target.value)}
+              autoComplete="new-password"
+              required={enabled && !s.has_secret}
+            />
+          </Field>
+          <Field label={t('ssoAdminRole')} hint={t('ssoAdminRoleHint')}>
+            <Input value={adminRole} onChange={(e) => setAdminRole(e.target.value)} />
+          </Field>
+          <Field label={t('ssoScopes')} hint={t('ssoScopesHint')}>
+            <Input value={scopes} onChange={(e) => setScopes(e.target.value)} placeholder="openid profile email" />
+          </Field>
+        </FieldGrid>
+        <CheckField
+          label={t('ssoAutoRegister')}
+          hint={t('ssoAutoRegisterHint')}
+          checked={autoRegister}
+          onChange={setAutoRegister}
+        />
+        <Muted>
+          {t('ssoCallback')} <code className="font-mono text-xs break-all text-foreground">{callback}</code>
+        </Muted>
+        <Row>
+          <Button type="submit" disabled={busy}>
+            {t('save')}
+          </Button>
+          {s.source === 'saved' && (
+            <Button type="button" variant="outline" disabled={busy} onClick={() => void reset()}>
+              {t('ssoReset')}
+            </Button>
+          )}
+        </Row>
+        {message && <Notice className="mb-0">{message}</Notice>}
+        <ErrorText>{error}</ErrorText>
+      </Panel>
+    </form>
   )
 }
 

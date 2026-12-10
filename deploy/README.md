@@ -76,7 +76,7 @@ docker logs yu-desk-hbbs 2>&1 | grep "first account"
 
 1. 在 Logto 控制台新建应用，类型选 **Traditional Web**。
 2. Redirect URI 填 `https://<你的域名>/api/oidc/callback`。
-3. 把 Logto 的 Endpoint、App ID、App Secret 填进 `.env` 的 `LOGTO_ENDPOINT`、`LOGTO_APP_ID`、`LOGTO_APP_SECRET`，并设置 `PUBLIC_URL=https://<你的域名>`。
+3. 设置 `PUBLIC_URL=https://<你的域名>`，然后用管理员登录 Web 控制台，在 **设置 → 单点登录（Logto）** 里填 Logto 的 Endpoint、App ID、App Secret 并保存，立即生效，不用重启。也可以照旧填进 `.env` 的 `LOGTO_ENDPOINT`、`LOGTO_APP_ID`、`LOGTO_APP_SECRET`；一旦在控制台保存过，就以控制台为准，点“恢复为环境变量设置”可改回。
 4. `docker compose up -d` 重启。
 
 之后客户端登录窗口和 Web 控制台都会出现"使用 Logto 登录"按钮。
@@ -310,7 +310,7 @@ docker exec -it yu-desk-hbbs rustdesk-utils set_password admin '<新密码>'
 |---|---|
 | `PUBLIC_URL` | 对外访问地址，用于单点登录回调和邀请邮件里的链接 |
 | `LOGTO_ENDPOINT` / `LOGTO_APP_ID` / `LOGTO_APP_SECRET` | Logto 接入；通用 OIDC 可改用 `OIDC_ISSUER` / `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` |
-| `OIDC_NAME`、`OIDC_SCOPES`、`OIDC_AUTO_REGISTER`、`OIDC_ADMIN_ROLE` | 单点登录的可选项 |
+| `OIDC_NAME`、`OIDC_SCOPES`、`OIDC_AUTO_REGISTER`、`OIDC_ADMIN_ROLE` | 单点登录的可选项（以上都可以改在控制台“设置”里配置，控制台保存过的优先） |
 | `ADMIN_PASSWORD` | 首次启动时 `admin` 的密码 |
 | `API_PORT` | API 端口，默认是 ID 服务器端口减 2（21114） |
 | `WEB_DIR` | 控制台静态文件目录（镜像内已设置） |
