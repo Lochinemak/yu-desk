@@ -2,7 +2,27 @@ import { useState } from 'react'
 import { RoleSelect } from './Access'
 import { api, can, listAll, P, type ControlRole, type User, type UserGroup } from './api'
 import { errorText, t } from './i18n'
-import { Field, FormDialog } from './ui'
+import { RefreshCwIcon } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import {
+  CheckField,
+  confirmDialog,
+  DataTable,
+  ErrorText,
+  Field,
+  FormDialog,
+  Loading,
+  Muted,
+  PageHeader,
+  RowActions,
+  RowMenu,
+  RowMenuItem,
+  StateBadge,
+  WarnBadge,
+} from './ui'
 import { useLoader } from './useLoader'
 
 function statusLabel(status: number): string {
@@ -32,172 +52,167 @@ export function Users(props: { me: User }) {
   const users = data ?? []
   return (
     <section>
-      <div className="toolbar">
-        <h2>
-          {t('users')} <span className="count">{data ? users.length : ''}</span>
-        </h2>
-        <button type="button" onClick={() => void reload()} disabled={loading}>
+      <PageHeader title={t('users')} count={data ? users.length : undefined}>
+        <Button variant="outline" onClick={() => void reload()} disabled={loading}>
+          <RefreshCwIcon />
           {t('refresh')}
-        </button>
+        </Button>
         {can(me, P.usersInvite) && (
-          <button
-            type="button"
-            onClick={() => setInviting(true)}
-            disabled={!me.smtp}
-            title={me.smtp ? undefined : t('emailCodesNoSmtp')}
-          >
-            {t('inviteUser')}
-          </button>
+          // A disabled button shows no tooltip, so the reason sits on a wrapper.
+          <span title={me.smtp ? undefined : t('emailCodesNoSmtp')}>
+            <Button variant="outline" onClick={() => setInviting(true)} disabled={!me.smtp}>
+              {t('inviteUser')}
+            </Button>
+          </span>
         )}
         {can(me, P.usersCreate) && (
-          <button type="button" className="primary" onClick={() => setEditing('new')}>
+          <Button onClick={() => setEditing('new')}>
             {t('newUser')}
-          </button>
+          </Button>
         )}
-      </div>
-      {(error || actionError) && (
-        <p className="error" role="alert">
-          {error || actionError}
-        </p>
-      )}
-      {!data && loading && <p className="muted">{t('loading')}</p>}
+      </PageHeader>
+      <ErrorText className="mb-3">{error || actionError}</ErrorText>
+      {!data && loading && <Loading />}
       {users.length > 0 && (
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>{t('username')}</th>
-                <th>{t('displayName')}</th>
-                <th>{t('email')}</th>
-                <th>{t('role')}</th>
-                <th>{t('userGroup')}</th>
-                <th>{t('controlRole')}</th>
-                <th>{t('signInMethod')}</th>
-                <th>{t('tfaShort')}</th>
-                <th>{t('adminRoles')}</th>
-                <th>{t('status')}</th>
-                <th>{t('note')}</th>
-                <th>{t('actions')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {users.map((u) => {
-                const self = u.guid === props.me.guid
-                return (
-                  <tr key={u.guid}>
-                    <td>
-                      {u.name}
-                      {self && <span className="muted">{t('you')}</span>}
-                    </td>
-                    <td>{u.display_name}</td>
-                    <td>{u.email}</td>
-                    <td>{u.is_admin ? t('admin') : t('member')}</td>
-                    <td>{u.group_name}</td>
-                    <td>{u.control_role}</td>
-                    <td>{u.has_password ? t('passwordAndSso') : t('ssoOnly')}</td>
-                    <td>
-                      {u.tfa_enabled && <span className="badge on">{t('tfaApp')}</span>}
-                      {u.info?.email_verification && <span className="badge on">{t('tfaEmail')}</span>}
+        <DataTable actions>
+          <TableHeader>
+            <TableRow>
+              <TableHead>{t('username')}</TableHead>
+              <TableHead>{t('displayName')}</TableHead>
+              <TableHead>{t('email')}</TableHead>
+              <TableHead>{t('role')}</TableHead>
+              <TableHead>{t('userGroup')}</TableHead>
+              <TableHead>{t('controlRole')}</TableHead>
+              <TableHead>{t('signInMethod')}</TableHead>
+              <TableHead>{t('tfaShort')}</TableHead>
+              <TableHead>{t('adminRoles')}</TableHead>
+              <TableHead>{t('status')}</TableHead>
+              <TableHead>{t('note')}</TableHead>
+              <TableHead className="text-right">{t('actions')}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {users.map((u) => {
+              const self = u.guid === props.me.guid
+              return (
+                <TableRow key={u.guid}>
+                  <TableCell>
+                    {u.name}
+                    {self && <span className="text-muted-foreground">{t('you')}</span>}
+                  </TableCell>
+                  <TableCell>{u.display_name}</TableCell>
+                  <TableCell>{u.email}</TableCell>
+                  <TableCell>{u.is_admin ? t('admin') : t('member')}</TableCell>
+                  <TableCell>{u.group_name}</TableCell>
+                  <TableCell>{u.control_role}</TableCell>
+                  <TableCell>{u.has_password ? t('passwordAndSso') : t('ssoOnly')}</TableCell>
+                  <TableCell>
+                    <div className="flex gap-1">
+                      {u.tfa_enabled && <StateBadge on>{t('tfaApp')}</StateBadge>}
+                      {u.info?.email_verification && <StateBadge on>{t('tfaEmail')}</StateBadge>}
                       {u.tfa_enforced && !u.tfa_enabled && (
-                        <span className="badge">{t('tfaPending')}</span>
+                        <StateBadge on={false}>{t('tfaPending')}</StateBadge>
                       )}
-                    </td>
-                    <td>{(u.admin_roles ?? []).join('、')}</td>
-                    <td>
-                      <span className={u.status === 1 ? 'badge on' : 'badge'}>
-                        {statusLabel(u.status)}
-                      </span>
-                    </td>
-                    <td>{u.note}</td>
-                    <td className="row-actions">
-                      <button type="button" onClick={() => setEditing(u)}>
+                    </div>
+                  </TableCell>
+                  <TableCell className="max-w-64 min-w-32 whitespace-normal">
+                    {(u.admin_roles ?? []).join('、')}
+                  </TableCell>
+                  <TableCell>
+                    {u.status === 0 ? (
+                      <WarnBadge>{statusLabel(u.status)}</WarnBadge>
+                    ) : (
+                      <StateBadge on={u.status === 1}>{statusLabel(u.status)}</StateBadge>
+                    )}
+                  </TableCell>
+                  <TableCell className="max-w-64 min-w-32 whitespace-normal">{u.note}</TableCell>
+                  <TableCell>
+                    <RowActions>
+                      <Button variant="outline" size="sm" onClick={() => setEditing(u)}>
                         {t('edit')}
-                      </button>
-                      {manage2fa && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void act(() =>
-                              api('PUT', '/api/users/tfa/totp/enforce', {
-                                user_guids: [u.guid],
-                                enforce: !u.tfa_enforced,
-                                url: location.origin,
-                              }),
-                            )
-                          }
-                        >
-                          {u.tfa_enforced ? t('tfaUnenforce') : t('tfaEnforce')}
-                        </button>
-                      )}
-                      {manage2fa && (u.tfa_enabled || u.info?.email_verification) && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (!confirm(t('tfaResetConfirm', { name: u.name }))) return
-                            void act(async () => {
-                              if (u.tfa_enabled) {
-                                await api('PUT', '/api/users/disable_login_verification', {
-                                  user_guids: [u.guid],
-                                  type: '2fa',
-                                })
-                              }
-                              if (u.info?.email_verification) {
-                                await api('PUT', '/api/users/disable_login_verification', {
-                                  user_guids: [u.guid],
-                                  type: 'email',
-                                })
-                              }
-                            })
-                          }}
-                        >
-                          {t('tfaReset')}
-                        </button>
-                      )}
-                      {can(me, P.usersForceLogout) && !self && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void act(() => api('POST', '/api/users/force-logout', { user_guids: [u.guid] }))
-                          }
-                        >
-                          {t('forceLogout')}
-                        </button>
-                      )}
-                      {!self && (
-                        <>
-                          <button
-                            type="button"
+                      </Button>
+                      <RowMenu>
+                        {manage2fa && (
+                          <RowMenuItem
                             onClick={() =>
                               void act(() =>
-                                api(
-                                  'POST',
-                                  `/api/users/${u.guid}/${u.status === 1 ? 'disable' : 'enable'}`,
-                                ),
+                                api('PUT', '/api/users/tfa/totp/enforce', {
+                                  user_guids: [u.guid],
+                                  enforce: !u.tfa_enforced,
+                                  url: location.origin,
+                                }),
                               )
                             }
                           >
-                            {u.status === 1 ? t('disable') : t('enable')}
-                          </button>
-                          <button
-                            type="button"
-                            className="danger"
-                            onClick={() => {
-                              if (confirm(t('deleteUserConfirm', { name: u.name }))) {
-                                void act(() => api('DELETE', `/api/users/${u.guid}`))
-                              }
-                            }}
+                            {u.tfa_enforced ? t('tfaUnenforce') : t('tfaEnforce')}
+                          </RowMenuItem>
+                        )}
+                        {manage2fa && (u.tfa_enabled || u.info?.email_verification) && (
+                          <RowMenuItem
+                            onClick={() => void (async () => {
+                              if (!(await confirmDialog(t('tfaResetConfirm', { name: u.name })))) return
+                              await act(async () => {
+                                if (u.tfa_enabled) {
+                                  await api('PUT', '/api/users/disable_login_verification', {
+                                    user_guids: [u.guid],
+                                    type: '2fa',
+                                  })
+                                }
+                                if (u.info?.email_verification) {
+                                  await api('PUT', '/api/users/disable_login_verification', {
+                                    user_guids: [u.guid],
+                                    type: 'email',
+                                  })
+                                }
+                              })
+                            })()}
                           >
-                            {t('delete')}
-                          </button>
-                        </>
-                      )}
-                    </td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
-        </div>
+                            {t('tfaReset')}
+                          </RowMenuItem>
+                        )}
+                        {can(me, P.usersForceLogout) && !self && (
+                          <RowMenuItem
+                            onClick={() =>
+                              void act(() => api('POST', '/api/users/force-logout', { user_guids: [u.guid] }))
+                            }
+                          >
+                            {t('forceLogout')}
+                          </RowMenuItem>
+                        )}
+                        {!self && (
+                          <>
+                            <RowMenuItem
+                              onClick={() =>
+                                void act(() =>
+                                  api(
+                                    'POST',
+                                    `/api/users/${u.guid}/${u.status === 1 ? 'disable' : 'enable'}`,
+                                  ),
+                                )
+                              }
+                            >
+                              {u.status === 1 ? t('disable') : t('enable')}
+                            </RowMenuItem>
+                            <RowMenuItem
+                              danger
+                              onClick={() => void (async () => {
+                                if (await confirmDialog(t('deleteUserConfirm', { name: u.name }))) {
+                                  await act(() => api('DELETE', `/api/users/${u.guid}`))
+                                }
+                              })()}
+                            >
+                              {t('delete')}
+                            </RowMenuItem>
+                          </>
+                        )}
+                      </RowMenu>
+                    </RowActions>
+                  </TableCell>
+                </TableRow>
+              )
+            })}
+          </TableBody>
+        </DataTable>
       )}
       {inviting && (
         <InviteUser
@@ -265,7 +280,7 @@ function EditUser(props: { user?: User; onClose: () => void }) {
     >
       {!user && (
         <Field label={t('username')}>
-          <input
+          <Input
             value={name}
             onChange={(e) => setName(e.target.value)}
             maxLength={64}
@@ -275,7 +290,7 @@ function EditUser(props: { user?: User; onClose: () => void }) {
         </Field>
       )}
       <Field label={user ? t('newPasswordOptional') : t('password')} hint={t('passwordHint')}>
-        <input
+        <Input
           type="password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
@@ -285,34 +300,31 @@ function EditUser(props: { user?: User; onClose: () => void }) {
         />
       </Field>
       <Field label={t('displayName')}>
-        <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} maxLength={64} />
+        <Input value={displayName} onChange={(e) => setDisplayName(e.target.value)} maxLength={64} />
       </Field>
       <Field label={t('email')}>
-        <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+        <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
       </Field>
       <Field label={t('userGroup')}>
-        <select value={group} onChange={(e) => setGroup(e.target.value)}>
+        <NativeSelect className="w-full" value={group} onChange={(e) => setGroup(e.target.value)}>
           {(groups.data ?? []).map((g) => (
-            <option key={g.guid} value={g.name}>
+            <NativeSelectOption key={g.guid} value={g.name}>
               {g.name}
-            </option>
+            </NativeSelectOption>
           ))}
           {/* Keep the current group selectable while the list is still loading. */}
           {group && !groups.data?.some((g) => g.name === group) && (
-            <option value={group}>{group}</option>
+            <NativeSelectOption value={group}>{group}</NativeSelectOption>
           )}
-        </select>
+        </NativeSelect>
       </Field>
       <Field label={t('controlRole')} hint={t('userRoleHint')}>
         <RoleSelect roles={roles.data ?? []} value={role} onChange={setRole} />
       </Field>
       <Field label={t('note')}>
-        <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} />
+        <Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} />
       </Field>
-      <label className="check">
-        <input type="checkbox" checked={isAdmin} onChange={(e) => setIsAdmin(e.target.checked)} />
-        {t('admin')}
-      </label>
+      <CheckField label={t('admin')} checked={isAdmin} onChange={setIsAdmin} />
     </FormDialog>
   )
 }
@@ -335,25 +347,25 @@ function InviteUser(props: { onClose: () => void }) {
 
   return (
     <FormDialog title={t('inviteUser')} submitLabel={t('sendInvite')} onSubmit={save} onClose={props.onClose}>
-      <p className="muted">{t('inviteHint')}</p>
+      <Muted>{t('inviteHint')}</Muted>
       <Field label={t('username')}>
-        <input value={name} onChange={(e) => setName(e.target.value)} maxLength={64} required />
+        <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={64} required />
       </Field>
       <Field label={t('email')}>
-        <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+        <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
       </Field>
       <Field label={t('userGroup')}>
-        <select value={group} onChange={(e) => setGroup(e.target.value)}>
-          <option value="">{t('defaultGroup')}</option>
+        <NativeSelect className="w-full" value={group} onChange={(e) => setGroup(e.target.value)}>
+          <NativeSelectOption value="">{t('defaultGroup')}</NativeSelectOption>
           {(groups.data ?? []).map((g) => (
-            <option key={g.guid} value={g.name}>
+            <NativeSelectOption key={g.guid} value={g.name}>
               {g.name}
-            </option>
+            </NativeSelectOption>
           ))}
-        </select>
+        </NativeSelect>
       </Field>
       <Field label={t('note')}>
-        <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} />
+        <Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} />
       </Field>
     </FormDialog>
   )

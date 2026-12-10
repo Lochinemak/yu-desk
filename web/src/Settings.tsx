@@ -10,7 +10,28 @@ import {
   type UserGroup,
 } from './api'
 import { errorText, t } from './i18n'
-import { Field, FormDialog } from './ui'
+import { RefreshCwIcon } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import {
+  CheckField,
+  CheckGroup,
+  confirmDialog,
+  DataTable,
+  Empty,
+  ErrorText,
+  Field,
+  FieldGrid,
+  FormDialog,
+  Muted,
+  Notice,
+  Panel,
+  Row,
+  RowActions,
+  Section,
+} from './ui'
 import { Relays, WebClient } from './Network'
 import { useLoader } from './useLoader'
 
@@ -29,13 +50,10 @@ export function Settings() {
 function Smtp() {
   const { data, error, reload } = useLoader(() => api<SmtpSettings>('GET', '/api/settings/smtp'))
   return (
-    <>
-      <div className="toolbar">
-        <h2>{t('mailServer')}</h2>
-      </div>
-      {error && <p className="error">{error}</p>}
+    <Section title={t('mailServer')}>
+      <ErrorText className="mb-3">{error}</ErrorText>
       {data && <SmtpForm key={JSON.stringify(data)} settings={data} onSaved={() => void reload()} />}
-    </>
+    </Section>
   )
 }
 
@@ -81,69 +99,71 @@ function SmtpForm(props: { settings: SmtpSettings; onSaved: () => void }) {
 
   return (
     <form
-      className="panel-box"
       onSubmit={(e) => {
         e.preventDefault()
         void save()
       }}
     >
-      <p className="muted">{t('mailServerIntro')}</p>
-      <div className="form-grid">
-        <Field label={t('smtpHost')}>
-          <input value={host} onChange={(e) => setHost(e.target.value)} placeholder="smtp.example.com" />
-        </Field>
-        <Field label={t('smtpSecurity')}>
-          <select value={security} onChange={(e) => setSecurity(e.target.value)}>
-            <option value="tls">TLS (465)</option>
-            <option value="starttls">STARTTLS (587)</option>
-            <option value="none">{t('smtpNone')}</option>
-          </select>
-        </Field>
-        <Field label={t('smtpPort')} hint={t('smtpPortHint')}>
-          <input
-            type="number"
-            min={0}
-            max={65535}
-            value={port}
-            onChange={(e) => setPort(e.target.value)}
+      <Panel>
+        <Muted>{t('mailServerIntro')}</Muted>
+        <FieldGrid>
+          <Field label={t('smtpHost')}>
+            <Input value={host} onChange={(e) => setHost(e.target.value)} placeholder="smtp.example.com" />
+          </Field>
+          <Field label={t('smtpSecurity')}>
+            <NativeSelect className="w-full" value={security} onChange={(e) => setSecurity(e.target.value)}>
+              <NativeSelectOption value="tls">TLS (465)</NativeSelectOption>
+              <NativeSelectOption value="starttls">STARTTLS (587)</NativeSelectOption>
+              <NativeSelectOption value="none">{t('smtpNone')}</NativeSelectOption>
+            </NativeSelect>
+          </Field>
+          <Field label={t('smtpPort')} hint={t('smtpPortHint')}>
+            <Input
+              type="number"
+              min={0}
+              max={65535}
+              value={port}
+              onChange={(e) => setPort(e.target.value)}
+            />
+          </Field>
+          <Field label={t('smtpUser')}>
+            <Input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="off" />
+          </Field>
+          <Field label={t('password')} hint={s.has_password ? t('smtpPasswordKept') : undefined}>
+            <Input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              autoComplete="new-password"
+            />
+          </Field>
+          <Field label={t('smtpFrom')}>
+            <Input value={from} onChange={(e) => setFrom(e.target.value)} placeholder="yu-desk <desk@example.com>" />
+          </Field>
+        </FieldGrid>
+        <Row>
+          <Button type="submit" disabled={busy}>
+            {t('save')}
+          </Button>
+          <Input
+            type="email"
+            className="w-64"
+            value={to}
+            onChange={(e) => setTo(e.target.value)}
+            placeholder={t('smtpTestTo')}
           />
-        </Field>
-        <Field label={t('smtpUser')}>
-          <input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="off" />
-        </Field>
-        <Field label={t('password')} hint={s.has_password ? t('smtpPasswordKept') : undefined}>
-          <input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            autoComplete="new-password"
-          />
-        </Field>
-        <Field label={t('smtpFrom')}>
-          <input value={from} onChange={(e) => setFrom(e.target.value)} placeholder="yu-desk <desk@example.com>" />
-        </Field>
-      </div>
-      <div className="row-actions">
-        <button type="submit" className="primary" disabled={busy}>
-          {t('save')}
-        </button>
-        <input
-          type="email"
-          className="test-to"
-          value={to}
-          onChange={(e) => setTo(e.target.value)}
-          placeholder={t('smtpTestTo')}
-        />
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void run(() => api('POST', '/api/settings/smtp/test', { to }), t('smtpTestSent'))}
-        >
-          {t('smtpTest')}
-        </button>
-      </div>
-      {message && <p className="notice">{message}</p>}
-      {error && <p className="error">{error}</p>}
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busy}
+            onClick={() => void run(() => api('POST', '/api/settings/smtp/test', { to }), t('smtpTestSent'))}
+          >
+            {t('smtpTest')}
+          </Button>
+        </Row>
+        {message && <Notice className="mb-0">{message}</Notice>}
+        <ErrorText>{error}</ErrorText>
+      </Panel>
     </form>
   )
 }
@@ -166,78 +186,82 @@ function AdminRoles() {
   const [actionError, setActionError] = useState('')
 
   return (
-    <>
-      <div className="toolbar">
-        <h2>{t('adminRoles')}</h2>
-        <button type="button" onClick={() => void reload()} disabled={loading}>
-          {t('refresh')}
-        </button>
-        <button type="button" className="primary" onClick={() => setEditing('new')}>
-          {t('newRole')}
-        </button>
-      </div>
-      <p className="muted">{t('adminRolesIntro')}</p>
-      {(error || actionError) && <p className="error">{error || actionError}</p>}
-      {data && data.roles.length === 0 && <p className="muted">{t('noAdminRoles')}</p>}
+    <Section
+      title={t('adminRoles')}
+      actions={
+        <>
+          <Button variant="outline" onClick={() => void reload()} disabled={loading}>
+            <RefreshCwIcon />
+            {t('refresh')}
+          </Button>
+          <Button onClick={() => setEditing('new')}>{t('newRole')}</Button>
+        </>
+      }
+    >
+      <Muted className="mb-3">{t('adminRolesIntro')}</Muted>
+      <ErrorText className="mb-3">{error || actionError}</ErrorText>
+      {data && data.roles.length === 0 && <Empty>{t('noAdminRoles')}</Empty>}
       {data && data.roles.length > 0 && (
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>{t('name')}</th>
-                <th>{t('roleScope')}</th>
-                <th>{t('permissions')}</th>
-                <th>{t('users')}</th>
-                <th>{t('note')}</th>
-                <th>{t('actions')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.roles.map((r) => (
-                <tr key={r.guid}>
-                  <td>{r.name}</td>
-                  <td className="wrap">
-                    {t(TYPES[r.type] ?? 'roleGlobal')}
-                    {r.type === 3 && (
-                      <span className="muted small">
-                        {' '}
-                        {[...r.user_groups, ...r.device_groups].join('、')}
-                        {r.unassigned ? `、${t('unassigned')}` : ''}
-                      </span>
-                    )}
-                  </td>
-                  <td className="wrap small">
-                    {r.permissions
-                      .map((id) => data.catalog.find((p) => p.id === id)?.name ?? id)
-                      .join(', ')}
-                  </td>
-                  <td>{r.users.join('、')}</td>
-                  <td>{r.note}</td>
-                  <td className="row-actions">
-                    <button type="button" onClick={() => setEditing(r)}>
+        <DataTable actions>
+          <TableHeader>
+            <TableRow>
+              <TableHead>{t('name')}</TableHead>
+              <TableHead>{t('roleScope')}</TableHead>
+              <TableHead>{t('permissions')}</TableHead>
+              <TableHead>{t('users')}</TableHead>
+              <TableHead>{t('note')}</TableHead>
+              <TableHead className="text-right">{t('actions')}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {data.roles.map((r) => (
+              <TableRow key={r.guid}>
+                <TableCell>{r.name}</TableCell>
+                <TableCell className="max-w-64 min-w-32 whitespace-normal">
+                  {t(TYPES[r.type] ?? 'roleGlobal')}
+                  {r.type === 3 && (
+                    <span className="text-xs text-muted-foreground">
+                      {' '}
+                      {[...r.user_groups, ...r.device_groups].join('、')}
+                      {r.unassigned ? `、${t('unassigned')}` : ''}
+                    </span>
+                  )}
+                </TableCell>
+                <TableCell className="max-w-80 min-w-48 text-xs whitespace-normal">
+                  {r.permissions
+                    .map((id) => data.catalog.find((p) => p.id === id)?.name ?? id)
+                    .join(', ')}
+                </TableCell>
+                <TableCell className="max-w-64 min-w-32 whitespace-normal">{r.users.join('、')}</TableCell>
+                <TableCell className="max-w-64 min-w-32 whitespace-normal">{r.note}</TableCell>
+                <TableCell>
+                  <RowActions>
+                    <Button variant="outline" size="sm" onClick={() => setEditing(r)}>
                       {t('edit')}
-                    </button>
-                    <button
-                      type="button"
-                      className="danger"
-                      onClick={() => {
-                        if (!confirm(t('deleteNamedConfirm', { name: r.name }))) return
-                        void api('DELETE', '/api/admin-roles', { guids: [r.guid] })
-                          .then(
-                            () => setActionError(''),
-                            (err) => setActionError(errorText(err)),
-                          )
-                          .finally(() => void reload())
-                      }}
+                    </Button>
+                    <Button
+                      variant="destructive"
+                      size="sm"
+                      onClick={() =>
+                        void (async () => {
+                          if (!(await confirmDialog(t('deleteNamedConfirm', { name: r.name })))) return
+                          void api('DELETE', '/api/admin-roles', { guids: [r.guid] })
+                            .then(
+                              () => setActionError(''),
+                              (err) => setActionError(errorText(err)),
+                            )
+                            .finally(() => void reload())
+                        })()
+                      }
                     >
                       {t('delete')}
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                    </Button>
+                  </RowActions>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </DataTable>
       )}
       {editing && data && (
         <EditAdminRole
@@ -252,7 +276,7 @@ function AdminRoles() {
           }}
         />
       )}
-    </>
+    </Section>
   )
 }
 
@@ -306,83 +330,80 @@ function EditAdminRole(props: {
   return (
     <FormDialog
       title={r ? t('editNamed', { name: r.name }) : t('newRole')}
+      wide
       onSubmit={save}
       onClose={props.onClose}
     >
       <Field label={t('name')}>
-        <input value={name} onChange={(e) => setName(e.target.value)} maxLength={64} required />
+        <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={64} required />
       </Field>
       <Field label={t('roleScope')}>
-        <select value={type} onChange={(e) => setType(Number(e.target.value))}>
+        <NativeSelect className="w-full" value={type} onChange={(e) => setType(Number(e.target.value))}>
           {[1, 2, 3].map((x) => (
-            <option key={x} value={x}>
+            <NativeSelectOption key={x} value={x}>
               {t(TYPES[x])}
-            </option>
+            </NativeSelectOption>
           ))}
-        </select>
+        </NativeSelect>
       </Field>
       {type === 3 && (
-        <fieldset className="checks">
-          <legend>{t('roleGroupsCovered')}</legend>
-          {props.userGroups.map((g) => (
-            <label key={g.guid} className="check">
-              <input
-                type="checkbox"
+        <CheckGroup legend={t('roleGroupsCovered')}>
+          <div className="flex flex-wrap gap-x-4 gap-y-2">
+            {props.userGroups.map((g) => (
+              <CheckField
+                key={g.guid}
+                label={t('endUserGroup', { name: g.name })}
                 checked={userGroups.includes(g.name)}
-                onChange={(e) => setUserGroups(toggle(userGroups, g.name, e.target.checked))}
+                onChange={(checked) => setUserGroups(toggle(userGroups, g.name, checked))}
               />
-              {t('endUserGroup', { name: g.name })}
-            </label>
-          ))}
-          {props.deviceGroups.map((g) => (
-            <label key={g.guid} className="check">
-              <input
-                type="checkbox"
-                checked={deviceGroups.includes(g.name)}
-                onChange={(e) => setDeviceGroups(toggle(deviceGroups, g.name, e.target.checked))}
-              />
-              {t('endDeviceGroup', { name: g.name })}
-            </label>
-          ))}
-          <label className="check">
-            <input type="checkbox" checked={unassigned} onChange={(e) => setUnassigned(e.target.checked)} />
-            {t('roleUnassignedDevices')}
-          </label>
-        </fieldset>
-      )}
-      <fieldset className="checks">
-        <legend>{t('permissions')}</legend>
-        {sections.map((prefix) => (
-          <div key={prefix} className="check-row">
-            {groupsOf(prefix).map((p) => (
-              <label key={p.id} className="check">
-                <input
-                  type="checkbox"
-                  checked={perms.includes(p.id)}
-                  onChange={(e) => setPerms(toggle(perms, p.id, e.target.checked))}
-                />
-                <code>{p.name}</code>
-              </label>
             ))}
+            {props.deviceGroups.map((g) => (
+              <CheckField
+                key={g.guid}
+                label={t('endDeviceGroup', { name: g.name })}
+                checked={deviceGroups.includes(g.name)}
+                onChange={(checked) => setDeviceGroups(toggle(deviceGroups, g.name, checked))}
+              />
+            ))}
+            <CheckField label={t('roleUnassignedDevices')} checked={unassigned} onChange={setUnassigned} />
           </div>
-        ))}
-      </fieldset>
-      <fieldset className="checks">
-        <legend>{t('users')}</legend>
-        {props.users.map((u) => (
-          <label key={u.guid} className="check">
-            <input
-              type="checkbox"
+        </CheckGroup>
+      )}
+      <CheckGroup legend={t('permissions')}>
+        <div className="flex flex-col divide-y divide-dashed">
+          {sections
+            .filter((prefix) => groupsOf(prefix).length > 0)
+            .map((prefix) => (
+              <div key={prefix} className="flex flex-wrap gap-x-4 gap-y-2 py-2 first:pt-0 last:pb-0">
+                {groupsOf(prefix).map((p) => (
+                  <CheckField
+                    key={p.id}
+                    label={<code className="font-mono text-xs">{p.name}</code>}
+                    checked={perms.includes(p.id)}
+                    onChange={(checked) => setPerms(toggle(perms, p.id, checked))}
+                  />
+                ))}
+              </div>
+            ))}
+        </div>
+      </CheckGroup>
+      <CheckGroup legend={t('users')}>
+        <div className="flex flex-wrap gap-x-4 gap-y-2">
+          {props.users.map((u) => (
+            <CheckField
+              key={u.guid}
+              label={u.name}
               checked={members.includes(u.name)}
-              onChange={(e) => setMembers(toggle(members, u.name, e.target.checked))}
+              onChange={(checked) => setMembers(toggle(members, u.name, checked))}
             />
-            {u.name}
-          </label>
-        ))}
-      </fieldset>
+          ))}
+        </div>
+      </CheckGroup>
       <Field label={t('note')}>
-        <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} />
+        <Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} />
       </Field>
     </FormDialog>
   )
 }
+
+/** A bordered group of checkboxes under a legend. */

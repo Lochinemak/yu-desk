@@ -1,6 +1,25 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, getToken, ApiError, type Page } from './api'
 import { errorText, t, useLang, type Key } from './i18n'
+import { RefreshCwIcon } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import {
+  CheckField,
+  confirmDialog,
+  DataTable,
+  dateTime,
+  Empty,
+  ErrorText,
+  Loading,
+  Notice,
+  PageHeader,
+  Row,
+  RowActions,
+  StateBadge,
+} from './ui'
 import { useLoader } from './useLoader'
 
 type Kind = 'conn' | 'file' | 'alarm' | 'console'
@@ -115,15 +134,15 @@ const CODES = {
 }
 
 function time(ts: number | null | undefined): string {
-  return ts ? new Date(ts * 1000).toLocaleString() : ''
+  return ts ? dateTime(new Date(ts * 1000)) : ''
 }
 
 function Who(props: { id: string; name: string }) {
-  if (!props.id && !props.name) return <span className="muted">—</span>
+  if (!props.id && !props.name) return <span className="text-muted-foreground">—</span>
   return (
     <>
-      <span className="mono">{props.id}</span>
-      {props.name && <span className="muted"> · {props.name}</span>}
+      <span className="font-mono">{props.id}</span>
+      {props.name && <span className="text-muted-foreground"> · {props.name}</span>}
     </>
   )
 }
@@ -132,7 +151,7 @@ function Info(props: { info: Record<string, unknown> }) {
   const entries = Object.entries(props.info ?? {}).filter(([, v]) => v !== '' && v !== null)
   if (entries.length === 0) return null
   return (
-    <span className="muted small">
+    <span className="text-xs text-muted-foreground">
       {entries.map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`).join(', ')}
     </span>
   )
@@ -157,6 +176,7 @@ export function Audits() {
   // What the listing shows: the filters as they were when Search was pressed.
   const [query, setQuery] = useState('')
   const [actionError, setActionError] = useState('')
+  const [notice, setNotice] = useState('')
 
   // Each page remembers its kind: until the next one arrives, the old rows must not be
   // drawn in the new kind's table.
@@ -215,11 +235,11 @@ export function Audits() {
   }
 
   async function disconnect(r: ConnRecord) {
-    if (!confirm(t('disconnectConfirm', { id: r.id }))) return
+    if (!(await confirmDialog(t('disconnectConfirm', { id: r.id })))) return
     try {
       await api('POST', `/api/audits/conn/${r.guid}/disconnect`)
       setActionError('')
-      alert(t('disconnectSent'))
+      setNotice(t('disconnectSent'))
     } catch (err) {
       setActionError(errorText(err))
     }
@@ -231,250 +251,242 @@ export function Audits() {
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE))
   return (
     <section>
-      <div className="toolbar">
-        <h2>{t('audit')}</h2>
-        <button type="button" onClick={() => void reload()} disabled={loading}>
+      <PageHeader title={t('audit')}>
+        <Button variant="outline" onClick={() => void reload()} disabled={loading}>
+          <RefreshCwIcon />
           {t('refresh')}
-        </button>
-        <button type="button" onClick={() => void exportCsv()}>
+        </Button>
+        <Button variant="outline" onClick={() => void exportCsv()}>
           {t('exportCsv')}
-        </button>
-      </div>
-      <div className="subtabs">
-        {TABS.map(([k, label]) => (
-          <button
-            key={k}
-            type="button"
-            className={kind === k ? 'tab active' : 'tab'}
-            onClick={() => show({ kind: k, page: 1 })}
-          >
-            {t(label)}
-          </button>
-        ))}
-      </div>
+        </Button>
+      </PageHeader>
+      <Tabs className="mb-4" value={kind} onValueChange={(k) => show({ kind: k as Kind, page: 1 })}>
+        <TabsList>
+          {TABS.map(([k, label]) => (
+            <TabsTrigger key={k} value={k}>
+              {t(label)}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+      </Tabs>
       <form
-        className="inline-form filters"
+        className="mb-4 flex flex-wrap items-center gap-2"
         onSubmit={(e) => {
           e.preventDefault()
           show({ page: 1, query: buildQuery() })
         }}
       >
-        <input
+        <Input
+          className="w-44"
           placeholder={kind === 'console' ? t('filterTarget') : t('filterDevice')}
           value={device}
           onChange={(e) => setDevice(e.target.value)}
         />
         {kind !== 'alarm' && (
-          <input
+          <Input
+            className="w-44"
             placeholder={kind === 'console' ? t('filterOperator') : t('filterRemote')}
             value={remote}
             onChange={(e) => setRemote(e.target.value)}
           />
         )}
-        <label className="check">
+        <label className="flex items-center gap-2 text-sm">
           {t('since')}
-          <input type="date" value={since} onChange={(e) => setSince(e.target.value)} />
+          <Input className="w-40" type="date" value={since} onChange={(e) => setSince(e.target.value)} />
         </label>
         {kind === 'conn' && (
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={activeOnly}
-              onChange={(e) => setActiveOnly(e.target.checked)}
-            />
-            {t('activeOnly')}
-          </label>
+          <CheckField
+            className="items-center"
+            label={t('activeOnly')}
+            checked={activeOnly}
+            onChange={setActiveOnly}
+          />
         )}
-        <button type="submit">{t('search')}</button>
+        <Button type="submit">{t('search')}</Button>
       </form>
-      {(error || actionError) && (
-        <p className="error" role="alert">
-          {error || actionError}
-        </p>
-      )}
-      {!current && loading && <p className="muted">{t('loading')}</p>}
-      {current && rows.length === 0 && <p className="muted">{t('noRecords')}</p>}
+      {notice && <Notice>{notice}</Notice>}
+      <ErrorText className="mb-3">{error || actionError}</ErrorText>
+      {!current && loading && <Loading />}
+      {current && rows.length === 0 && <Empty>{t('noRecords')}</Empty>}
       {rows.length > 0 && (
-        <div className="table-wrap">
-          <table>
-            {kind === 'conn' && (
-              <>
-                <thead>
-                  <tr>
-                    <th>{t('startedAt')}</th>
-                    <th>{t('endedAt')}</th>
-                    <th>{t('controlledDevice')}</th>
-                    <th>{t('fromDevice')}</th>
-                    <th>{t('account')}</th>
-                    <th>IP</th>
-                    <th>{t('connType')}</th>
-                    <th>{t('authMethod')}</th>
-                    <th>{t('note')}</th>
-                    <th>{t('actions')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(rows as ConnRecord[]).map((r) => (
-                    <tr key={r.guid}>
-                      <td>{time(r.created_at)}</td>
-                      <td>
-                        {r.is_active ? (
-                          <span className="badge on">{t('ongoing')}</span>
-                        ) : (
-                          time(r.end_time)
-                        )}
-                      </td>
-                      <td>
-                        <Who id={r.id} name={r.device_name} />
-                      </td>
-                      <td>
-                        <Who id={r.remote} name={r.remote_name} />
-                      </td>
-                      <td>{r.user_name}</td>
-                      <td className="mono">{r.ip}</td>
-                      <td>
-                        {r.conn_type === undefined ? (
-                          <span className="muted">{t('notLoggedIn')}</span>
-                        ) : (
-                          (codes.connType[r.conn_type] ?? r.conn_type)
-                        )}
-                      </td>
-                      <td>
-                        {[codes.primaryAuth[r.primary_auth ?? 0], codes.twoFactor[r.two_factor ?? 0]]
-                          .filter(Boolean)
-                          .join(' + ')}
-                      </td>
-                      <td className="wrap">{r.note}</td>
-                      <td className="row-actions">
+        <DataTable actions={kind === 'conn'}>
+          {kind === 'conn' && (
+            <>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{t('startedAt')}</TableHead>
+                  <TableHead>{t('endedAt')}</TableHead>
+                  <TableHead>{t('controlledDevice')}</TableHead>
+                  <TableHead>{t('fromDevice')}</TableHead>
+                  <TableHead>{t('account')}</TableHead>
+                  <TableHead>IP</TableHead>
+                  <TableHead>{t('connType')}</TableHead>
+                  <TableHead>{t('authMethod')}</TableHead>
+                  <TableHead>{t('note')}</TableHead>
+                  <TableHead className="text-right">{t('actions')}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {(rows as ConnRecord[]).map((r) => (
+                  <TableRow key={r.guid}>
+                    <TableCell>{time(r.created_at)}</TableCell>
+                    <TableCell>
+                      {r.is_active ? <StateBadge on>{t('ongoing')}</StateBadge> : time(r.end_time)}
+                    </TableCell>
+                    <TableCell>
+                      <Who id={r.id} name={r.device_name} />
+                    </TableCell>
+                    <TableCell>
+                      <Who id={r.remote} name={r.remote_name} />
+                    </TableCell>
+                    <TableCell>{r.user_name}</TableCell>
+                    <TableCell className="font-mono">{r.ip}</TableCell>
+                    <TableCell>
+                      {r.conn_type === undefined ? (
+                        <span className="text-muted-foreground">{t('notLoggedIn')}</span>
+                      ) : (
+                        (codes.connType[r.conn_type] ?? r.conn_type)
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      {[codes.primaryAuth[r.primary_auth ?? 0], codes.twoFactor[r.two_factor ?? 0]]
+                        .filter(Boolean)
+                        .join(' + ')}
+                    </TableCell>
+                    <TableCell className="max-w-64 min-w-32 whitespace-normal">{r.note}</TableCell>
+                    <TableCell>
+                      <RowActions>
                         {r.is_active && (
-                          <button type="button" className="danger" onClick={() => void disconnect(r)}>
+                          <Button variant="destructive" size="sm" onClick={() => void disconnect(r)}>
                             {t('disconnect')}
-                          </button>
+                          </Button>
                         )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </>
-            )}
-            {kind === 'file' && (
-              <>
-                <thead>
-                  <tr>
-                    <th>{t('time')}</th>
-                    <th>{t('controlledDevice')}</th>
-                    <th>{t('fromDevice')}</th>
-                    <th>IP</th>
-                    <th>{t('direction')}</th>
-                    <th>{t('path')}</th>
-                    <th>{t('files')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(rows as FileRecord[]).map((r) => (
-                    <tr key={r.guid}>
-                      <td>{time(r.created_at)}</td>
-                      <td>
-                        <Who id={r.id} name={r.device_name} />
-                      </td>
-                      <td>
-                        <Who id={r.remote} name={r.remote_name} />
-                      </td>
-                      <td className="mono">{r.ip}</td>
-                      <td>{codes.fileType[r.type] ?? r.type}</td>
-                      <td className="wrap mono">{r.path}</td>
-                      <td className="wrap">
-                        {t('fileCount', { n: String(r.num) })}
-                        {r.files.length > 0 && (
-                          <span className="muted small">
-                            {' '}
-                            {r.files
-                              .map(([name]) => name)
-                              .filter(Boolean)
-                              .join(', ')}
-                          </span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </>
-            )}
-            {kind === 'alarm' && (
-              <>
-                <thead>
-                  <tr>
-                    <th>{t('time')}</th>
-                    <th>{t('device')}</th>
-                    <th>{t('alarmType')}</th>
-                    <th>IP</th>
-                    <th>{t('account')}</th>
-                    <th>{t('details')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(rows as AlarmRecord[]).map((r) => (
-                    <tr key={r.guid}>
-                      <td>{time(r.created_at)}</td>
-                      <td>
-                        <Who id={r.id} name={r.device_name} />
-                      </td>
-                      <td>{codes.alarm[r.typ] ?? r.typ}</td>
-                      <td className="mono">{r.ip}</td>
-                      <td>{r.user_name}</td>
-                      <td className="wrap">
-                        <Info info={r.info} />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </>
-            )}
-            {kind === 'console' && (
-              <>
-                <thead>
-                  <tr>
-                    <th>{t('time')}</th>
-                    <th>{t('operator')}</th>
-                    <th>{t('category')}</th>
-                    <th>{t('operation')}</th>
-                    <th>{t('target')}</th>
-                    <th>IP</th>
-                    <th>{t('details')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(rows as ConsoleRecord[]).map((r) => (
-                    <tr key={r.guid}>
-                      <td>{time(r.created_at)}</td>
-                      <td>{r.operator}</td>
-                      <td>{codes.consoleType[r.typ] ?? r.typ}</td>
-                      <td>{codes.consoleOp[r.iop] ?? r.iop}</td>
-                      <td className="mono">{r.target}</td>
-                      <td className="mono">{r.ip}</td>
-                      <td className="wrap">
-                        <Info info={r.info} />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </>
-            )}
-          </table>
-        </div>
+                      </RowActions>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </>
+          )}
+          {kind === 'file' && (
+            <>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{t('time')}</TableHead>
+                  <TableHead>{t('controlledDevice')}</TableHead>
+                  <TableHead>{t('fromDevice')}</TableHead>
+                  <TableHead>IP</TableHead>
+                  <TableHead>{t('direction')}</TableHead>
+                  <TableHead>{t('path')}</TableHead>
+                  <TableHead>{t('files')}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {(rows as FileRecord[]).map((r) => (
+                  <TableRow key={r.guid}>
+                    <TableCell>{time(r.created_at)}</TableCell>
+                    <TableCell>
+                      <Who id={r.id} name={r.device_name} />
+                    </TableCell>
+                    <TableCell>
+                      <Who id={r.remote} name={r.remote_name} />
+                    </TableCell>
+                    <TableCell className="font-mono">{r.ip}</TableCell>
+                    <TableCell>{codes.fileType[r.type] ?? r.type}</TableCell>
+                    <TableCell className="max-w-64 min-w-32 font-mono break-all whitespace-normal">
+                      {r.path}
+                    </TableCell>
+                    <TableCell className="max-w-64 min-w-32 whitespace-normal">
+                      {t('fileCount', { n: String(r.num) })}
+                      {r.files.length > 0 && (
+                        <span className="text-xs text-muted-foreground">
+                          {' '}
+                          {r.files
+                            .map(([name]) => name)
+                            .filter(Boolean)
+                            .join(', ')}
+                        </span>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </>
+          )}
+          {kind === 'alarm' && (
+            <>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{t('time')}</TableHead>
+                  <TableHead>{t('device')}</TableHead>
+                  <TableHead>{t('alarmType')}</TableHead>
+                  <TableHead>IP</TableHead>
+                  <TableHead>{t('account')}</TableHead>
+                  <TableHead>{t('details')}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {(rows as AlarmRecord[]).map((r) => (
+                  <TableRow key={r.guid}>
+                    <TableCell>{time(r.created_at)}</TableCell>
+                    <TableCell>
+                      <Who id={r.id} name={r.device_name} />
+                    </TableCell>
+                    <TableCell>{codes.alarm[r.typ] ?? r.typ}</TableCell>
+                    <TableCell className="font-mono">{r.ip}</TableCell>
+                    <TableCell>{r.user_name}</TableCell>
+                    <TableCell className="max-w-64 min-w-32 whitespace-normal">
+                      <Info info={r.info} />
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </>
+          )}
+          {kind === 'console' && (
+            <>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{t('time')}</TableHead>
+                  <TableHead>{t('operator')}</TableHead>
+                  <TableHead>{t('category')}</TableHead>
+                  <TableHead>{t('operation')}</TableHead>
+                  <TableHead>{t('target')}</TableHead>
+                  <TableHead>IP</TableHead>
+                  <TableHead>{t('details')}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {(rows as ConsoleRecord[]).map((r) => (
+                  <TableRow key={r.guid}>
+                    <TableCell>{time(r.created_at)}</TableCell>
+                    <TableCell>{r.operator}</TableCell>
+                    <TableCell>{codes.consoleType[r.typ] ?? r.typ}</TableCell>
+                    <TableCell>{codes.consoleOp[r.iop] ?? r.iop}</TableCell>
+                    <TableCell className="font-mono">{r.target}</TableCell>
+                    <TableCell className="font-mono">{r.ip}</TableCell>
+                    <TableCell className="max-w-64 min-w-32 whitespace-normal">
+                      <Info info={r.info} />
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </>
+          )}
+        </DataTable>
       )}
       {total > PAGE_SIZE && (
-        <div className="pager">
-          <button type="button" disabled={page <= 1} onClick={() => show({ page: page - 1 })}>
+        <Row className="mt-3 gap-3">
+          <Button variant="outline" disabled={page <= 1} onClick={() => show({ page: page - 1 })}>
             {t('previous')}
-          </button>
-          <span className="muted">
+          </Button>
+          <span className="text-sm text-muted-foreground">
             {t('pageOf', { page: String(page), pages: String(pages), total: String(total) })}
           </span>
-          <button type="button" disabled={page >= pages} onClick={() => show({ page: page + 1 })}>
+          <Button variant="outline" disabled={page >= pages} onClick={() => show({ page: page + 1 })}>
             {t('next')}
-          </button>
-        </div>
+          </Button>
+        </Row>
       )}
       <Retention />
     </section>
@@ -490,7 +502,7 @@ function Retention() {
   const shown = days ?? String(data?.retention_days ?? '')
   return (
     <form
-      className="inline-form retention"
+      className="mt-6 flex flex-wrap items-center gap-2"
       onSubmit={(e) => {
         e.preventDefault()
         void (async () => {
@@ -505,20 +517,22 @@ function Retention() {
         })()
       }}
     >
-      <label className="check">
+      <label className="flex items-center gap-2 text-sm">
         {t('retention')}
-        <input
+        <Input
           type="number"
           min={0}
           max={36500}
           value={shown}
           onChange={(e) => setDays(e.target.value)}
-          className="narrow"
+          className="w-24"
         />
         {t('retentionDays')}
       </label>
-      <button type="submit">{t('save')}</button>
-      {message && <span className="muted">{message}</span>}
+      <Button type="submit" variant="outline">
+        {t('save')}
+      </Button>
+      {message && <span className="text-sm text-muted-foreground">{message}</span>}
     </form>
   )
 }

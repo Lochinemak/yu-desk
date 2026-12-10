@@ -1,7 +1,29 @@
 import { useEffect, useState } from 'react'
 import { api } from './api'
 import { errorText, t, type Key } from './i18n'
-import { Field } from './ui'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Textarea } from '@/components/ui/textarea'
+import {
+  CheckField,
+  confirmDialog,
+  DataTable,
+  dateTime,
+  ErrorText,
+  Field,
+  FieldGrid,
+  Muted,
+  Notice,
+  PageHeader,
+  Panel,
+  Row,
+  RowActions,
+  Section,
+  StateBadge,
+  WarnBadge,
+} from './ui'
 import { useLoader } from './useLoader'
 
 interface GenSettings {
@@ -64,7 +86,7 @@ function active(b: Build) {
 }
 
 function time(ts: number) {
-  return ts ? new Date(ts * 1000).toLocaleString() : '—'
+  return ts ? dateTime(new Date(ts * 1000)) : '—'
 }
 
 function size(n: number) {
@@ -101,13 +123,11 @@ export function Generator() {
   }, [running, reload])
 
   return (
-    <section className="setup">
-      <div className="toolbar">
-        <h2>{t('generator')}</h2>
-      </div>
-      <p className="muted">{t('genIntro')}</p>
-      {error && <p className="error">{error}</p>}
-      {data && !data.configured && <p className="notice">{t('genNotConfigured')}</p>}
+    <section>
+      <PageHeader title={t('generator')} />
+      <Muted className="mb-4">{t('genIntro')}</Muted>
+      <ErrorText className="mb-3">{error}</ErrorText>
+      {data && !data.configured && <Notice>{t('genNotConfigured')}</Notice>}
       {data && (
         <>
           <GenForm data={data} onSaved={() => void reload()} />
@@ -151,53 +171,56 @@ function GenForm(props: { data: Overview; onSaved: () => void }) {
   }
 
   return (
-    <form
-      className="panel-box"
-      onSubmit={(e) => {
-        e.preventDefault()
-        void save()
-      }}
-    >
-      <h3>{t('genSettings')}</h3>
-      <p className="muted small">
-        {t('genServerHint', { host: server.host || '—', api: server.api || '—' })}
-      </p>
-      <div className="form-grid">
-        <Field label={t('genAppName')} hint={t('genAppNameHint')}>
-          <input value={appName} onChange={(e) => setAppName(e.target.value)} required maxLength={40} />
-        </Field>
-        <Field label={t('genAndroidPackage')} hint={t('genAndroidPackageHint')}>
-          <input
-            value={androidPackage}
-            onChange={(e) => setAndroidPackage(e.target.value)}
-            placeholder="com.example.desk"
-          />
-        </Field>
-      </div>
-      <label className="check">
-        <input type="checkbox" checked={websocket} onChange={(e) => setWebsocket(e.target.checked)} />
-        {t('genWebsocket')}
-      </label>
-      <label className="check">
-        <input type="checkbox" checked={hidePoweredBy} onChange={(e) => setHidePoweredBy(e.target.checked)} />
-        {t('genHidePoweredBy')}
-      </label>
-      <div className="form-grid">
-        <Field label={t('genDefaults')} hint={t('genDefaultsHint')}>
-          <textarea rows={4} value={defaults} onChange={(e) => setDefaults(e.target.value)} placeholder="enable-audio=N" />
-        </Field>
-        <Field label={t('genOverrides')} hint={t('genOverridesHint')}>
-          <textarea rows={4} value={overrides} onChange={(e) => setOverrides(e.target.value)} placeholder="enable-clipboard=N" />
-        </Field>
-      </div>
-      <div className="row-actions">
-        <button type="submit" className="primary">
-          {t('save')}
-        </button>
-      </div>
-      {message && <p className="notice">{message}</p>}
-      {error && <p className="error">{error}</p>}
-    </form>
+    <Panel title={t('genSettings')}>
+      <form
+        className="flex flex-col gap-4"
+        onSubmit={(e) => {
+          e.preventDefault()
+          void save()
+        }}
+      >
+        <Muted>{t('genServerHint', { host: server.host || '—', api: server.api || '—' })}</Muted>
+        <FieldGrid>
+          <Field label={t('genAppName')} hint={t('genAppNameHint')}>
+            <Input value={appName} onChange={(e) => setAppName(e.target.value)} required maxLength={40} />
+          </Field>
+          <Field label={t('genAndroidPackage')} hint={t('genAndroidPackageHint')}>
+            <Input
+              value={androidPackage}
+              onChange={(e) => setAndroidPackage(e.target.value)}
+              placeholder="com.example.desk"
+            />
+          </Field>
+        </FieldGrid>
+        <CheckField label={t('genWebsocket')} checked={websocket} onChange={setWebsocket} />
+        <CheckField label={t('genHidePoweredBy')} checked={hidePoweredBy} onChange={setHidePoweredBy} />
+        <FieldGrid>
+          <Field label={t('genDefaults')} hint={t('genDefaultsHint')}>
+            <Textarea
+              className="font-mono"
+              rows={4}
+              value={defaults}
+              onChange={(e) => setDefaults(e.target.value)}
+              placeholder="enable-audio=N"
+            />
+          </Field>
+          <Field label={t('genOverrides')} hint={t('genOverridesHint')}>
+            <Textarea
+              className="font-mono"
+              rows={4}
+              value={overrides}
+              onChange={(e) => setOverrides(e.target.value)}
+              placeholder="enable-clipboard=N"
+            />
+          </Field>
+        </FieldGrid>
+        <Row>
+          <Button type="submit">{t('save')}</Button>
+        </Row>
+        {message && <Notice className="mb-0">{message}</Notice>}
+        <ErrorText>{error}</ErrorText>
+      </form>
+    </Panel>
   )
 }
 
@@ -220,43 +243,49 @@ function NewBuild(props: { data: Overview; running: boolean; onStarted: () => vo
   }
 
   return (
-    <div className="panel-box">
-      <h3>{t('genBuild')}</h3>
-      <p className="muted small">{t('genBuildHint', { repo: props.data.repo ?? '' })}</p>
-      <div className="row-actions">
+    <Panel title={t('genBuild')}>
+      <Muted>{t('genBuildHint', { repo: props.data.repo ?? '' })}</Muted>
+      <Row className="gap-x-6 gap-y-2">
         {props.data.platforms.map((p) => (
-          <label key={p} className="check">
-            <input
-              type="checkbox"
-              checked={chosen.includes(p)}
-              onChange={(e) =>
-                setChosen(e.target.checked ? [...chosen, p] : chosen.filter((x) => x !== p))
-              }
-            />
-            {platformLabels[p] ?? p}
-          </label>
+          <CheckField
+            key={p}
+            label={platformLabels[p] ?? p}
+            checked={chosen.includes(p)}
+            onChange={(checked) =>
+              setChosen(checked ? [...chosen, p] : chosen.filter((x) => x !== p))
+            }
+          />
         ))}
-      </div>
-      <div className="row-actions">
-        <button
+      </Row>
+      <Row>
+        <Button
           type="button"
-          className="primary"
           disabled={busy || props.running || chosen.length === 0}
           onClick={() => void start()}
         >
           {props.running ? t('genRunning') : t('genStart')}
-        </button>
-      </div>
-      {error && <p className="error">{error}</p>}
-    </div>
+        </Button>
+      </Row>
+      <ErrorText>{error}</ErrorText>
+    </Panel>
   )
+}
+
+/** A build's state as a badge: green when done, red when it failed, grey while it runs. */
+function BuildStatus(props: { status: Build['status'] }) {
+  const label = t(statusKeys[props.status] ?? 'genFailed')
+  if (props.status === 'done') return <StateBadge on>{label}</StateBadge>
+  if (props.status === 'starting' || props.status === 'building' || props.status === 'collecting') {
+    return <Badge variant="secondary">{label}</Badge>
+  }
+  return <WarnBadge>{label}</WarnBadge>
 }
 
 function Builds(props: { builds: Build[]; onChanged: () => void }) {
   const [error, setError] = useState('')
 
   async function remove(b: Build) {
-    if (!confirm(t(active(b) ? 'genCancelConfirm' : 'genDeleteConfirm'))) return
+    if (!(await confirmDialog(t(active(b) ? 'genCancelConfirm' : 'genDeleteConfirm')))) return
     try {
       await api('DELETE', `/api/generator/builds/${b.id}`)
       setError('')
@@ -267,65 +296,73 @@ function Builds(props: { builds: Build[]; onChanged: () => void }) {
   }
 
   return (
-    <div className="panel-box">
-      <h3>{t('genBuilds')}</h3>
-      {error && <p className="error">{error}</p>}
-      <div className="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>{t('genStartedAt')}</th>
-              <th>{t('genAppName')}</th>
-              <th>{t('status')}</th>
-              <th>{t('genFiles')}</th>
-              <th>{t('actions')}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {props.builds.map((b) => (
-              <tr key={b.id}>
-                <td>
-                  {time(b.created_at)}
-                  <div className="muted small">{b.created_by}</div>
-                </td>
-                <td>{b.app_name}</td>
-                <td>
-                  {t(statusKeys[b.status] ?? 'genFailed')}
+    <Section title={t('genBuilds')}>
+      <ErrorText className="mb-3">{error}</ErrorText>
+      <DataTable actions>
+        <TableHeader>
+          <TableRow>
+            <TableHead>{t('genStartedAt')}</TableHead>
+            <TableHead>{t('genAppName')}</TableHead>
+            <TableHead>{t('status')}</TableHead>
+            <TableHead>{t('genFiles')}</TableHead>
+            <TableHead className="text-right">{t('actions')}</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {props.builds.map((b) => (
+            <TableRow key={b.id}>
+              <TableCell className="align-top">
+                {time(b.created_at)}
+                <div className="text-xs text-muted-foreground">{b.created_by}</div>
+              </TableCell>
+              <TableCell className="align-top">{b.app_name}</TableCell>
+              <TableCell className="min-w-48 align-top whitespace-normal">
+                <div className="flex flex-wrap items-center gap-2">
+                  <BuildStatus status={b.status} />
                   {b.run_url && (
-                    <>
-                      {' '}
-                      <a href={b.run_url} target="_blank" rel="noreferrer">
-                        {t('genRun')}
-                      </a>
-                    </>
+                    <a
+                      className="text-primary hover:underline"
+                      href={b.run_url}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      {t('genRun')}
+                    </a>
                   )}
-                  {b.message && <div className="muted small wrap-all">{b.message}</div>}
-                </td>
-                <td>
-                  {b.files.length === 0
-                    ? active(b)
-                      ? b.platforms.map((p) => platformLabels[p] ?? p).join(', ')
-                      : '—'
-                    : b.files.map((f) => (
-                        <div key={f.name}>
-                          <a href={f.url} download={f.name}>
-                            {f.name}
-                          </a>{' '}
-                          <span className="muted small">{size(f.size)}</span>
-                        </div>
-                      ))}
-                </td>
-                <td>
-                  <button type="button" className="link" onClick={() => void remove(b)}>
+                </div>
+                {b.message &&
+                  b.message.split('; ').map((note) => (
+                    <div key={note} className="mt-1 text-xs break-all text-muted-foreground">
+                      {errorText(note)}
+                    </div>
+                  ))}
+              </TableCell>
+              <TableCell className="min-w-48 align-top whitespace-normal">
+                {b.files.length === 0
+                  ? active(b)
+                    ? b.platforms.map((p) => platformLabels[p] ?? p).join(', ')
+                    : '—'
+                  : b.files.map((f) => (
+                      <div key={f.name}>
+                        <a className="text-primary hover:underline" href={f.url} download={f.name}>
+                          {f.name}
+                        </a>{' '}
+                        <span className="text-xs text-muted-foreground">{size(f.size)}</span>
+                      </div>
+                    ))}
+              </TableCell>
+              <TableCell className="align-top">
+                <RowActions>
+                  <Button variant="destructive" size="sm" onClick={() => void remove(b)}>
                     {active(b) ? t('cancel') : t('delete')}
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <p className="muted small">{t('genLinksHint')}</p>
-    </div>
+                  </Button>
+                </RowActions>
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </DataTable>
+      <Muted className="mt-3">{t('genLinksHint')}</Muted>
+    </Section>
   )
 }

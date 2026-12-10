@@ -26,6 +26,10 @@ const zh = {
   delete: '删除',
   save: '保存',
   cancel: '取消',
+  confirm: '确定',
+  confirmTitle: '确认操作',
+  userMenu: '账户菜单',
+  moreActions: '更多操作',
   unassigned: '未分配',
   noDevices: '还没有设备。把客户端的 ID 服务器指向本服务器后，设备会自动出现在这里。',
   noOwnDevices: '你名下还没有设备。在客户端里登录这个账户后，该设备会归到你名下。',
@@ -394,7 +398,7 @@ const zh = {
   genCancelConfirm: '取消这次构建？',
   genDeleteConfirm: '删除这次构建和它的文件？',
   genLinksHint: '下载链接不需要登录，可以直接发给要安装的人；删除构建后链接失效。',
-  language: 'English',
+  language: '语言',
 }
 
 export type Key = keyof typeof zh
@@ -425,6 +429,10 @@ const en: Record<Key, string> = {
   delete: 'Delete',
   save: 'Save',
   cancel: 'Cancel',
+  confirm: 'Confirm',
+  confirmTitle: 'Are you sure?',
+  userMenu: 'Account menu',
+  moreActions: 'More actions',
   unassigned: 'Unassigned',
   noDevices: 'No devices yet. Point a client at this server and it will show up here.',
   noOwnDevices: 'You have no devices yet. Sign in to this account in the client to claim one.',
@@ -794,7 +802,7 @@ const en: Record<Key, string> = {
   genCancelConfirm: 'Cancel this build?',
   genDeleteConfirm: 'Delete this build and its files?',
   genLinksHint: 'Download links work without signing in, so you can send them to whoever installs the client; deleting the build ends them.',
-  language: '中文',
+  language: 'Language',
 }
 
 /** What the server says, in Chinese. Anything not listed is shown as sent. */
@@ -898,17 +906,25 @@ const serverMessagesZh: Record<string, string> = {
   'Token not found': '令牌不存在',
   'Administrator role not found': '管理员角色不存在',
   'A role is global (1), individual (2) or group (3)': '角色范围只能是全局(1)、个人(2)或组(3)',
+  'GitHub did not start the build': 'GitHub 没有启动构建',
+  'The build took too long and was cancelled': '构建时间太长，已取消',
 }
 
-type Lang = 'zh' | 'en'
+export type Lang = 'zh' | 'en'
+/** Each language by its own name, as a language picker shows it. */
+export const languages: [Lang, string][] = [
+  ['zh', '中文'],
+  ['en', 'English'],
+]
 const LANG_KEY = 'yd_lang'
 let lang: Lang =
   (localStorage.getItem(LANG_KEY) as Lang | null) ??
   (navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en')
 const listeners = new Set<() => void>()
 
-export function toggleLang() {
-  lang = lang === 'zh' ? 'en' : 'zh'
+export function setLang(next: Lang) {
+  if (next === lang) return
+  lang = next
   localStorage.setItem(LANG_KEY, lang)
   document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en'
   listeners.forEach((f) => f())
@@ -925,6 +941,16 @@ const serverPatternsZh: [RegExp, string][] = [
   [/^The setting (.+) is not valid$/, '设置项 $1 无效'],
   [/^The setting (.+) cannot be set here$/, '设置项 $1 不能在这里设置'],
   [/^GitHub refused the build: (.*)$/, 'GitHub 拒绝了构建：$1'],
+  [/^Not built: (.+) \(failed jobs: (.+)\)$/, '未构建：$1（失败的任务：$2）'],
+  [/^Not built: (.+) \(the run ended as (.+)\)$/, '未构建：$1（运行结果：$2）'],
+  [/^Not built: (.+)$/, '未构建：$1'],
+  [/^Could not download from GitHub: (.+)$/, '没能从 GitHub 下载：$1'],
+  [
+    /^Could not delete the secret (.+) from the fork; delete it there by hand$/,
+    '没能从 fork 删除 secret $1，请到 fork 的设置里手动删除',
+  ],
+  [/^GitHub stopped answering: (.*)$/, 'GitHub 一直没有响应：$1'],
+  [/^GENERATOR_PROXY is not a valid proxy address: (.*)$/, 'GENERATOR_PROXY 不是有效的代理地址：$1'],
   [/^(.+) is already in the address book$/, '$1 已经在地址簿里了'],
   [/^(.+) is not in the address book$/, '$1 不在地址簿里'],
   [/^Clients do not accept these options from a strategy: (.+)$/, '客户端不接受策略修改这些设置项：$1'],

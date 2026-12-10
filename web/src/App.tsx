@@ -16,9 +16,11 @@ import {
 } from './api'
 import { Devices } from './Devices'
 import { Generator } from './Generator'
-import { errorText, t, toggleLang, useLang, type Key } from './i18n'
+import { errorText, t, useLang, type Key } from './i18n'
 import { Login } from './Login'
-import { Field, FormDialog } from './ui'
+import { Input } from '@/components/ui/input'
+import { LanguageMenu, UserMenu } from './menus'
+import { AskHost, Field, FormDialog, Notice } from './ui'
 import { Invite } from './Invite'
 import { Settings } from './Settings'
 import { Strategies } from './Strategies'
@@ -36,6 +38,25 @@ type Tab =
   | 'client'
   | 'generator'
 
+const tabs: Tab[] = [
+  'devices',
+  'books',
+  'users',
+  'access',
+  'strategies',
+  'audit',
+  'account',
+  'settings',
+  'client',
+  'generator',
+]
+
+/** The tab the address names, as in `/generator`, so a reload or a bookmark keeps it. */
+function tabFromPath(): Tab {
+  const name = location.pathname.replace(/^\/+|\/+$/g, '')
+  return (tabs as string[]).includes(name) ? (name as Tab) : 'devices'
+}
+
 /** The invitation a link in an email brought the browser here with. */
 const inviteToken = new URLSearchParams(location.search).get('invite')
 /** The client setup, opened from the login page. */
@@ -46,12 +67,14 @@ export default function App() {
   // undefined while the stored login is being checked, null when nobody is signed in.
   const [me, setMe] = useState<User | null>()
   const [loginError, setLoginError] = useState('')
-  const [tab, setTab] = useState<Tab>('devices')
+  const [tab, setTabState] = useState<Tab>(tabFromPath)
   const [changingPassword, setChangingPassword] = useState(false)
   const [notice, setNotice] = useState('')
 
   useEffect(() => {
     setSignedOutHandler(() => setMe(null))
+    const onPop = () => setTabState(tabFromPath())
+    addEventListener('popstate', onPop)
     void (async () => {
       try {
         // Coming back from the single sign-on provider takes precedence over a stored login.
@@ -67,7 +90,13 @@ export default function App() {
         setMe(null)
       }
     })()
+    return () => removeEventListener('popstate', onPop)
   }, [])
+
+  const setTab = (key: Tab) => {
+    if (key !== tab) history.pushState(null, '', `/${key}`)
+    setTabState(key)
+  }
 
   const refreshMe = () => {
     void api<User>('POST', '/api/currentUser', {}).then(setMe, () => {})
@@ -75,7 +104,9 @@ export default function App() {
 
   if (inviteToken) return <Invite token={inviteToken} />
   if (setupPage) return <PublicSetup />
-  if (me === undefined) return <p className="muted center">{t('loading')}</p>
+  if (me === undefined) {
+    return <p className="mt-[20vh] text-center text-muted-foreground">{t('loading')}</p>
+  }
   if (me === null) {
     return (
       <Login
@@ -88,76 +119,76 @@ export default function App() {
     )
   }
 
+  // A tab this user may not open, from an address someone shared, shows the devices.
+  const shown = visibleTabs(me)
+  const current = shown.some(([key]) => key === tab) ? tab : 'devices'
+
   return (
     <>
-      <header>
-        <strong className="brand">
-          <img src="/favicon.svg" alt="" width="22" height="22" />
-          yu-desk
-        </strong>
-        <nav>
-          {!me.tfa_required &&
-            visibleTabs(me).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                className={tab === key ? 'tab active' : 'tab'}
-                onClick={() => setTab(key)}
-              >
-                {t(label)}
-              </button>
-            ))}
-        </nav>
-        <span className="spacer" />
-        <span className="muted">{me.display_name || me.name}</span>
-        {!me.tfa_required && (
-          <button type="button" className="link" onClick={() => setChangingPassword(true)}>
-            {t('changePassword')}
-          </button>
-        )}
-        <button type="button" className="link" onClick={toggleLang}>
-          {t('language')}
-        </button>
-        <button
-          type="button"
-          className="link"
-          onClick={() => void logout().finally(() => setMe(null))}
-        >
-          {t('signOut')}
-        </button>
+      <header className="sticky top-0 z-20 border-b bg-card/95 backdrop-blur">
+        <div className="mx-auto flex max-w-screen-xl flex-wrap items-center gap-x-2 px-4 sm:px-6">
+          <strong className="flex h-14 items-center gap-2 text-base font-semibold">
+            <img src="/favicon.svg" alt="" width="22" height="22" />
+            yu-desk
+          </strong>
+          <div className="ml-auto flex items-center gap-1">
+            <LanguageMenu />
+            <UserMenu
+              name={me.display_name || me.name}
+              detail={me.display_name && me.display_name !== me.name ? me.name : undefined}
+              onChangePassword={me.tfa_required ? undefined : () => setChangingPassword(true)}
+              onSignOut={() => void logout().finally(() => setMe(null))}
+            />
+          </div>
+          {!me.tfa_required && (
+            <nav className="-mx-2 flex w-full flex-wrap">
+              {shown.map(([key, label]) => (
+                <a
+                  key={key}
+                  href={`/${key}`}
+                  aria-current={current === key ? 'page' : undefined}
+                  className="relative px-3 py-2.5 text-sm text-muted-foreground transition-colors hover:text-foreground aria-[current=page]:text-foreground after:absolute after:inset-x-2 after:-bottom-px after:h-0.5 after:rounded-full aria-[current=page]:after:bg-primary"
+                  onClick={(e) => {
+                    // A plain click switches in place; with a modifier it opens elsewhere.
+                    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+                    e.preventDefault()
+                    setTab(key)
+                  }}
+                >
+                  {t(label)}
+                </a>
+              ))}
+            </nav>
+          )}
+        </div>
       </header>
-      <main className="content">
-        {notice && (
-          <p className="notice" role="status">
-            {notice}
-          </p>
-        )}
+      <main className="mx-auto max-w-screen-xl px-4 py-6 sm:px-6">
+        {notice && <Notice>{notice}</Notice>}
         {me.tfa_required ? (
           <Account me={me} forced onChanged={refreshMe} />
-        ) : !visibleTabs(me).some(([key]) => key === tab) ? (
-          <Devices me={me} />
-        ) : tab === 'users' ? (
+        ) : current === 'users' ? (
           <Users me={me} />
-        ) : tab === 'access' ? (
+        ) : current === 'access' ? (
           <Access />
-        ) : tab === 'strategies' ? (
+        ) : current === 'strategies' ? (
           <Strategies />
-        ) : tab === 'audit' ? (
+        ) : current === 'audit' ? (
           <Audits />
-        ) : tab === 'account' ? (
+        ) : current === 'account' ? (
           <Account me={me} onChanged={refreshMe} />
-        ) : tab === 'settings' ? (
+        ) : current === 'settings' ? (
           <Settings />
-        ) : tab === 'client' ? (
+        ) : current === 'client' ? (
           <ClientSetup me={me} />
-        ) : tab === 'generator' ? (
+        ) : current === 'generator' ? (
           <Generator />
-        ) : tab === 'books' ? (
+        ) : current === 'books' ? (
           <AddressBooks me={me} />
         ) : (
           <Devices me={me} />
         )}
       </main>
+      <AskHost />
       {changingPassword && (
         <ChangePassword
           me={me}
@@ -206,7 +237,7 @@ function ChangePassword(props: { me: User; onClose: () => void; onChanged: () =>
       {/* Somebody who only ever used single sign-on has no password to confirm yet. */}
       {props.me.has_password && (
         <Field label={t('currentPassword')}>
-          <input
+          <Input
             type="password"
             value={oldPassword}
             onChange={(e) => setOldPassword(e.target.value)}
@@ -216,7 +247,7 @@ function ChangePassword(props: { me: User; onClose: () => void; onChanged: () =>
         </Field>
       )}
       <Field label={t('newPassword')} hint={t('passwordHint')}>
-        <input
+        <Input
           type="password"
           value={newPassword}
           onChange={(e) => setNewPassword(e.target.value)}

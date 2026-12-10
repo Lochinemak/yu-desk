@@ -1,7 +1,25 @@
 import { useEffect, useState } from 'react'
 import { api } from './api'
 import { errorText, t } from './i18n'
-import { Field, FormDialog } from './ui'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
+import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import {
+  CheckField,
+  DataTable,
+  Empty,
+  ErrorText,
+  Field,
+  FormDialog,
+  Muted,
+  Notice,
+  Panel,
+  Row,
+  Section,
+  StateBadge,
+  WarnBadge,
+} from './ui'
 import { useLoader } from './useLoader'
 
 interface Place {
@@ -76,65 +94,66 @@ export function Relays() {
 
   const data = list.data
   return (
-    <>
-      <div className="toolbar spaced">
-        <h2>{t('relays')}</h2>
-        <button type="button" onClick={() => void checkNow()} disabled={busy}>
-          {t('checkNow')}
-        </button>
-        <button type="button" className="primary" onClick={() => setEditing(true)} disabled={!data}>
-          {t('editList')}
-        </button>
-      </div>
-      <p className="muted">{t('relaysIntro')}</p>
-      {(list.error || error) && <p className="error">{list.error || error}</p>}
-      {data?.source === 'args' && <p className="notice">{t('relaysFromArgs')}</p>}
-      {data && data.relays.length === 0 && <p className="muted">{t('noRelays')}</p>}
+    <Section
+      title={t('relays')}
+      actions={
+        <>
+          <Button variant="outline" onClick={() => void checkNow()} disabled={busy}>
+            {t('checkNow')}
+          </Button>
+          <Button onClick={() => setEditing(true)} disabled={!data}>
+            {t('editList')}
+          </Button>
+        </>
+      }
+    >
+      <Muted className="mb-3">{t('relaysIntro')}</Muted>
+      <ErrorText className="mb-3">{list.error || error}</ErrorText>
+      {data?.source === 'args' && <Notice>{t('relaysFromArgs')}</Notice>}
+      {data && data.relays.length === 0 && <Empty>{t('noRelays')}</Empty>}
       {data && data.relays.length > 0 && (
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>{t('relayAddress')}</th>
-                <th>{t('status')}</th>
-                <th>IP</th>
-                <th>{t('location')}</th>
-                <th>{t('note')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.relays.map((r) => (
-                <tr key={r.host}>
-                  <td className="mono">{r.host}</td>
-                  <td>
-                    {!r.enabled ? (
-                      <span className="badge">{t('disabled')}</span>
-                    ) : r.online === null ? (
-                      <span className="badge">{t('notChecked')}</span>
-                    ) : r.online ? (
-                      <span className="badge on">
-                        {t('relayUp')} {r.latency_ms ?? 0} ms
-                      </span>
-                    ) : (
-                      <span className="badge off-danger">{t('relayDown')}</span>
-                    )}
-                  </td>
-                  <td className="mono">{r.ip ?? ''}</td>
-                  <td>
-                    {placeText(r.place)}
-                    {r.place_from && (
-                      <span className="muted small">
-                        {' '}
-                        ({r.place_from === 'manual' ? t('placeManual') : t('placeGeoip')})
-                      </span>
-                    )}
-                  </td>
-                  <td>{r.note}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <DataTable>
+          <TableHeader>
+            <TableRow>
+              <TableHead>{t('relayAddress')}</TableHead>
+              <TableHead>{t('status')}</TableHead>
+              <TableHead>IP</TableHead>
+              <TableHead>{t('location')}</TableHead>
+              <TableHead>{t('note')}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {data.relays.map((r) => (
+              <TableRow key={r.host}>
+                <TableCell className="font-mono">{r.host}</TableCell>
+                <TableCell>
+                  {!r.enabled ? (
+                    <StateBadge on={false}>{t('disabled')}</StateBadge>
+                  ) : r.online === null ? (
+                    <StateBadge on={false}>{t('notChecked')}</StateBadge>
+                  ) : r.online ? (
+                    <StateBadge on>
+                      {t('relayUp')} {r.latency_ms ?? 0} ms
+                    </StateBadge>
+                  ) : (
+                    <WarnBadge>{t('relayDown')}</WarnBadge>
+                  )}
+                </TableCell>
+                <TableCell className="font-mono">{r.ip ?? ''}</TableCell>
+                <TableCell>
+                  {placeText(r.place)}
+                  {r.place_from && (
+                    <span className="text-xs text-muted-foreground">
+                      {' '}
+                      ({r.place_from === 'manual' ? t('placeManual') : t('placeGeoip')})
+                    </span>
+                  )}
+                </TableCell>
+                <TableCell className="max-w-64 min-w-32 whitespace-normal">{r.note}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </DataTable>
       )}
       <GeoIp />
       {editing && data && (
@@ -146,7 +165,7 @@ export function Relays() {
           }}
         />
       )}
-    </>
+    </Section>
   )
 }
 
@@ -184,61 +203,62 @@ function EditRelays(props: { relays: RelayEntry[]; onClose: () => void }) {
   }
 
   return (
-    <FormDialog title={t('relays')} onSubmit={save} onClose={props.onClose}>
-      <p className="muted small">{t('relaysEditHint')}</p>
+    <FormDialog title={t('relays')} wide onSubmit={save} onClose={props.onClose}>
+      <Muted className="text-xs">{t('relaysEditHint')}</Muted>
       {rows.map((r, i) => (
-        <div key={i} className="relay-row">
-          <input
+        <div key={i} className="grid grid-cols-4 items-center gap-1.5 border-b border-dashed pb-4">
+          <Input
             value={r.host}
             onChange={(e) => change(i, { host: e.target.value })}
             placeholder="relay.example.com:21117"
             aria-label={t('relayAddress')}
-            className="span2"
+            className="col-span-2"
           />
-          <input
+          <Input
             value={r.note}
             onChange={(e) => change(i, { note: e.target.value })}
             placeholder={t('note')}
             aria-label={t('note')}
-            className="span2"
+            className="col-span-2"
           />
-          <input
+          <Input
             value={r.lat}
             onChange={(e) => change(i, { lat: e.target.value })}
             placeholder={t('latitude')}
             aria-label={t('latitude')}
             inputMode="decimal"
           />
-          <input
+          <Input
             value={r.lon}
             onChange={(e) => change(i, { lon: e.target.value })}
             placeholder={t('longitude')}
             aria-label={t('longitude')}
             inputMode="decimal"
           />
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={r.enabled}
-              onChange={(e) => change(i, { enabled: e.target.checked })}
-            />
-            {t('enable')}
-          </label>
-          <button
+          <CheckField
+            label={t('enable')}
+            checked={r.enabled}
+            onChange={(checked) => change(i, { enabled: checked })}
+          />
+          <Button
             type="button"
-            className="danger"
+            variant="destructive"
+            size="sm"
+            className="justify-self-end"
             onClick={() => setRows(rows.filter((_, j) => j !== i))}
           >
             {t('delete')}
-          </button>
+          </Button>
         </div>
       ))}
-      <button
+      <Button
         type="button"
+        variant="outline"
+        className="self-start"
         onClick={() => setRows([...rows, { host: '', note: '', enabled: true, lat: '', lon: '' }])}
       >
         {t('addRelay')}
-      </button>
+      </Button>
     </FormDialog>
   )
 }
@@ -267,64 +287,66 @@ function GeoIp() {
   }
 
   return (
-    <div className="panel-box">
-      <h3>{t('geoip')}</h3>
-      <p className="muted">{t('geoipIntro')}</p>
-      {(status.error || error) && <p className="error">{status.error || error}</p>}
+    <Panel title={t('geoip')} className="mt-4">
+      <Muted>{t('geoipIntro')}</Muted>
+      <ErrorText>{status.error || error}</ErrorText>
       {s && (
         <>
           {s.file ? (
-            <p>{t('geoipFromFile', { path: s.file })}</p>
+            <p className="text-sm">{t('geoipFromFile', { path: s.file })}</p>
           ) : (
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={s.auto}
-                onChange={(e) => {
-                  const auto = e.target.checked
-                  void act(() => api('PUT', '/api/settings/geoip', { auto }))
-                }}
-              />
-              {t('geoipAuto')}
-            </label>
+            <CheckField
+              label={t('geoipAuto')}
+              checked={s.auto}
+              onChange={(auto) => {
+                void act(() => api('PUT', '/api/settings/geoip', { auto }))
+              }}
+            />
           )}
-          <p>
+          <Row>
             {s.updating ? (
-              <span className="badge">{t('geoipUpdating')}</span>
+              <StateBadge on={false}>{t('geoipUpdating')}</StateBadge>
             ) : s.loaded ? (
-              <span className="badge on">{t('geoipLoaded')}</span>
+              <StateBadge on>{t('geoipLoaded')}</StateBadge>
             ) : (
-              <span className="badge">{t('geoipNone')}</span>
-            )}{' '}
+              <StateBadge on={false}>{t('geoipNone')}</StateBadge>
+            )}
             {s.loaded && (
-              <span className="muted small">
+              <span className="text-xs text-muted-foreground">
                 {s.database_type}
                 {s.built_at ? ` · ${new Date(s.built_at * 1000).toLocaleDateString()}` : ''}
               </span>
             )}
-          </p>
-          {s.last_error && <p className="error small">{s.last_error}</p>}
+          </Row>
+          {s.last_error && <ErrorText className="text-xs">{s.last_error}</ErrorText>}
           {(s.auto || s.file) && (
-            <button
+            <Button
               type="button"
+              variant="outline"
+              className="self-start"
               disabled={s.updating}
               onClick={() => void act(() => api('POST', '/api/settings/geoip/update', {}))}
             >
               {t('geoipUpdate')}
-            </button>
+            </Button>
           )}
           {s.source === 'db-ip' && (
-            <p className="muted small">
-              <a href="https://db-ip.com" target="_blank" rel="noreferrer">
+            <Muted className="text-xs">
+              <a
+                href="https://db-ip.com"
+                target="_blank"
+                rel="noreferrer"
+                className="underline underline-offset-4 hover:text-foreground"
+              >
                 IP Geolocation by DB-IP
               </a>{' '}
               (CC BY 4.0)
-            </p>
+            </Muted>
           )}
         </>
       )}
       <RelayTest />
-    </div>
+    </Panel>
   )
 }
 
@@ -346,24 +368,38 @@ function RelayTest() {
 
   return (
     <form
-      className="relay-test"
+      className="flex flex-col gap-3 border-t pt-4"
       onSubmit={(e) => {
         e.preventDefault()
         void run()
       }}
     >
-      <h3>{t('relayTest')}</h3>
-      <div className="row-actions">
-        <input value={a} onChange={(e) => setA(e.target.value)} placeholder={t('relayTestA')} required />
-        <input value={b} onChange={(e) => setB(e.target.value)} placeholder={t('relayTestB')} required />
-        <button type="submit">{t('relayTestRun')}</button>
-      </div>
-      {error && <p className="error">{error}</p>}
+      <h3 className="text-base font-semibold">{t('relayTest')}</h3>
+      <Row>
+        <Input
+          className="w-52"
+          value={a}
+          onChange={(e) => setA(e.target.value)}
+          placeholder={t('relayTestA')}
+          required
+        />
+        <Input
+          className="w-52"
+          value={b}
+          onChange={(e) => setB(e.target.value)}
+          placeholder={t('relayTestB')}
+          required
+        />
+        <Button type="submit" variant="outline">
+          {t('relayTestRun')}
+        </Button>
+      </Row>
+      <ErrorText>{error}</ErrorText>
       {result && (
-        <p>
+        <p className="text-sm">
           {placeText(result.a)} ↔ {placeText(result.b)}:{' '}
-          {result.relay ? <strong className="mono">{result.relay}</strong> : t('noRelays')}
-          <span className="muted small">
+          {result.relay ? <strong className="font-mono">{result.relay}</strong> : t('noRelays')}
+          <span className="text-xs text-muted-foreground">
             {' '}
             (
             {result.reason === 'nearest'
@@ -387,13 +423,10 @@ interface CorsSettings {
 export function WebClient() {
   const { data, error, reload } = useLoader(() => api<CorsSettings>('GET', '/api/settings/web-client'))
   return (
-    <>
-      <div className="toolbar spaced">
-        <h2>{t('webClient')}</h2>
-      </div>
-      {error && <p className="error">{error}</p>}
+    <Section title={t('webClient')}>
+      <ErrorText className="mb-3">{error}</ErrorText>
       {data && <WebClientForm key={JSON.stringify(data)} settings={data} onSaved={() => void reload()} />}
-    </>
+    </Section>
   )
 }
 
@@ -421,37 +454,33 @@ function WebClientForm(props: { settings: CorsSettings; onSaved: () => void }) {
 
   return (
     <form
-      className="panel-box"
       onSubmit={(e) => {
         e.preventDefault()
         void save()
       }}
     >
-      <p className="muted">{t('webClientIntro')}</p>
-      <label className="check">
-        <input type="checkbox" checked={pub} onChange={(e) => setPub(e.target.checked)} />
-        {t('webClientPublic')}
-      </label>
-      <ol className="muted small steps">
-        <li>{t('webClientStep1')}</li>
-        <li>{t('webClientStep2', { host })}</li>
-        <li>{t('webClientStep3')}</li>
-      </ol>
-      <Field label={t('webClientOrigins')} hint={t('webClientOriginsHint')}>
-        <textarea
-          rows={3}
-          value={origins}
-          onChange={(e) => setOrigins(e.target.value)}
-          placeholder="https://desk.example.org"
-        />
-      </Field>
-      <div className="row-actions">
-        <button type="submit" className="primary">
+      <Panel>
+        <Muted>{t('webClientIntro')}</Muted>
+        <CheckField label={t('webClientPublic')} checked={pub} onChange={setPub} />
+        <ol className="list-decimal pl-5 text-xs text-muted-foreground">
+          <li>{t('webClientStep1')}</li>
+          <li>{t('webClientStep2', { host })}</li>
+          <li>{t('webClientStep3')}</li>
+        </ol>
+        <Field label={t('webClientOrigins')} hint={t('webClientOriginsHint')}>
+          <Textarea
+            rows={3}
+            value={origins}
+            onChange={(e) => setOrigins(e.target.value)}
+            placeholder="https://desk.example.org"
+          />
+        </Field>
+        <Button type="submit" className="self-start">
           {t('save')}
-        </button>
-      </div>
-      {message && <p className="notice">{message}</p>}
-      {error && <p className="error">{error}</p>}
+        </Button>
+        {message && <Notice className="mb-0">{message}</Notice>}
+        <ErrorText>{error}</ErrorText>
+      </Panel>
     </form>
   )
 }

@@ -1,6 +1,11 @@
 import { useState, type FormEvent } from 'react'
 import { api } from './api'
-import { errorText, t, toggleLang } from './i18n'
+import { errorText, t } from './i18n'
+import { CardLogo, SignedOutPage } from './Login'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardHeader } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { ErrorText, Field, Loading, Muted, Notice } from './ui'
 import { useLoader } from './useLoader'
 
 /** Where the link in an invitation email leads: the new user chooses a password. */
@@ -33,70 +38,61 @@ export function Invite(props: { token: string }) {
 
   const toConsole = () => location.assign(location.pathname)
   return (
-    <main className="login">
-      <form className="card" onSubmit={submit}>
-        <h1>
-          <img src="/favicon.svg" alt="" width="28" height="28" />
-          yu-desk
-        </h1>
-        {invite.loading && !invite.data && <p className="muted">{t('loading')}</p>}
-        {invite.error && (
-          <>
-            <p className="error" role="alert">
-              {invite.error}
-            </p>
-            <button type="button" className="wide" onClick={toConsole}>
-              {t('toSignIn')}
-            </button>
-          </>
-        )}
-        {invite.data && done && (
-          <>
-            <p className="notice">{t('inviteDone', { name: invite.data.name })}</p>
-            <button type="button" className="primary wide" onClick={toConsole}>
-              {t('toSignIn')}
-            </button>
-          </>
-        )}
-        {invite.data && !done && (
-          <>
-            <p className="muted">{t('inviteWelcome', { name: invite.data.name })}</p>
-            <label className="field">
-              <span>{t('newPassword')}</span>
-              <input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                autoComplete="new-password"
-                minLength={8}
-                required
-              />
-              <small>{t('passwordHint')}</small>
-            </label>
-            <label className="field">
-              <span>{t('repeatPassword')}</span>
-              <input
-                type="password"
-                value={repeat}
-                onChange={(e) => setRepeat(e.target.value)}
-                autoComplete="new-password"
-                required
-              />
-            </label>
-            {error && (
-              <p className="error" role="alert">
-                {error}
-              </p>
+    <SignedOutPage>
+      <Card className="w-full max-w-sm">
+        <CardHeader>
+          <CardLogo>yu-desk</CardLogo>
+        </CardHeader>
+        <CardContent>
+          <form className="flex flex-col gap-4" onSubmit={submit}>
+            {invite.loading && !invite.data && <Loading />}
+            {invite.error && (
+              <>
+                <ErrorText>{invite.error}</ErrorText>
+                <Button type="button" variant="outline" className="w-full" onClick={toConsole}>
+                  {t('toSignIn')}
+                </Button>
+              </>
             )}
-            <button type="submit" className="primary wide" disabled={busy}>
-              {t('setPassword')}
-            </button>
-          </>
-        )}
-      </form>
-      <button type="button" className="link" onClick={toggleLang}>
-        {t('language')}
-      </button>
-    </main>
+            {invite.data && done && (
+              <>
+                <Notice className="mb-0">{t('inviteDone', { name: invite.data.name })}</Notice>
+                <Button type="button" className="w-full" onClick={toConsole}>
+                  {t('toSignIn')}
+                </Button>
+              </>
+            )}
+            {invite.data && !done && (
+              <>
+                <Muted>{t('inviteWelcome', { name: invite.data.name })}</Muted>
+                <Field label={t('newPassword')} hint={t('passwordHint')}>
+                  <Input
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    autoComplete="new-password"
+                    minLength={8}
+                    required
+                  />
+                </Field>
+                <Field label={t('repeatPassword')}>
+                  <Input
+                    type="password"
+                    value={repeat}
+                    onChange={(e) => setRepeat(e.target.value)}
+                    autoComplete="new-password"
+                    required
+                  />
+                </Field>
+                <ErrorText>{error}</ErrorText>
+                <Button type="submit" className="w-full" disabled={busy}>
+                  {t('setPassword')}
+                </Button>
+              </>
+            )}
+          </form>
+        </CardContent>
+      </Card>
+    </SignedOutPage>
   )
 }

@@ -1,7 +1,29 @@
 import { useState } from 'react'
 import { api, type ApiToken, type PermissionInfo, type User } from './api'
 import { errorText, t } from './i18n'
-import { Field, FormDialog, PanelDialog } from './ui'
+import { Button } from '@/components/ui/button'
+import { FieldLegend, FieldSet } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
+import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import {
+  CheckField,
+  confirmDialog,
+  DataTable,
+  dateTime,
+  ErrorText,
+  Field,
+  FormDialog,
+  Loading,
+  Muted,
+  Notice,
+  PageHeader,
+  Panel,
+  PanelDialog,
+  Row,
+  RowActions,
+  Section,
+  StateBadge,
+} from './ui'
 import { useLoader } from './useLoader'
 
 interface TfaStatus {
@@ -43,67 +65,52 @@ export function Account(props: { me: User; forced?: boolean; onChanged: () => vo
   const s = status.data
   return (
     <section>
-      <div className="toolbar">
-        <h2>{props.forced ? t('tfaRequiredTitle') : t('security')}</h2>
-      </div>
-      {props.forced && <p className="notice">{t('tfaRequiredText')}</p>}
-      {(status.error || error) && (
-        <p className="error" role="alert">
-          {status.error || error}
-        </p>
-      )}
-      {!s && status.loading && <p className="muted">{t('loading')}</p>}
+      <PageHeader title={props.forced ? t('tfaRequiredTitle') : t('security')} />
+      {props.forced && <Notice>{t('tfaRequiredText')}</Notice>}
+      <ErrorText className="mb-3">{status.error || error}</ErrorText>
+      {!s && status.loading && <Loading />}
       {s && (
-        <div className="panel-box">
-          <h3>{t('tfaApp')}</h3>
-          <p className="muted">{t('tfaAppIntro')}</p>
+        <Panel title={t('tfaApp')}>
+          <Muted>{t('tfaAppIntro')}</Muted>
           {s.totp ? (
             <>
-              <p>
-                <span className="badge on">{t('tfaOn')}</span>{' '}
+              <p className="text-sm">
+                <StateBadge on>{t('tfaOn')}</StateBadge>{' '}
                 {t('backupCodesLeft', { n: String(s.backup_codes) })}
               </p>
-              <div className="row-actions">
-                <button type="button" onClick={() => setDialog('codes')}>
+              <Row>
+                <Button variant="outline" onClick={() => setDialog('codes')}>
                   {t('newBackupCodes')}
-                </button>
-                <button
-                  type="button"
-                  className="danger"
+                </Button>
+                <Button
+                  variant="destructive"
                   disabled={s.enforced}
                   title={s.enforced ? t('tfaEnforcedHint') : undefined}
                   onClick={() => setDialog('disable')}
                 >
                   {t('tfaTurnOff')}
-                </button>
-              </div>
+                </Button>
+              </Row>
             </>
           ) : (
-            <button type="button" className="primary" onClick={() => setDialog('setup')}>
+            <Button className="self-start" onClick={() => setDialog('setup')}>
               {t('tfaSetUp')}
-            </button>
+            </Button>
           )}
-        </div>
+        </Panel>
       )}
       {s && !props.forced && (
-        <div className="panel-box">
-          <h3>{t('emailCodes')}</h3>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={s.email_verification}
-              disabled={!s.email_verification && (!s.email || !s.smtp)}
-              onChange={(e) => {
-                const enabled = e.target.checked
-                void act(() => api('PUT', '/api/user/tfa/email', { enabled }))
-              }}
-            />
-            {t('emailCodesOn')}
-          </label>
-          <p className="muted small">
-            {!s.email ? t('emailCodesNoEmail') : !s.smtp ? t('emailCodesNoSmtp') : t('emailCodesHint')}
-          </p>
-        </div>
+        <Panel title={t('emailCodes')}>
+          <CheckField
+            label={t('emailCodesOn')}
+            checked={s.email_verification}
+            disabled={!s.email_verification && (!s.email || !s.smtp)}
+            onChange={(enabled) => {
+              void act(() => api('PUT', '/api/user/tfa/email', { enabled }))
+            }}
+            hint={!s.email ? t('emailCodesNoEmail') : !s.smtp ? t('emailCodesNoSmtp') : t('emailCodesHint')}
+          />
+        </Panel>
       )}
       {!props.forced && <Tokens me={props.me} />}
 
@@ -163,13 +170,13 @@ function SetUpApp(props: { onClose: () => void; onDone: (codes: string[]) => voi
   const s = setup.data
   return (
     <FormDialog title={t('tfaSetUp')} submitLabel={t('tfaTurnOn')} onSubmit={enable} onClose={props.onClose}>
-      {setup.error && <p className="error">{setup.error}</p>}
+      <ErrorText>{setup.error}</ErrorText>
       {s && (
         <>
-          <p className="muted">{t('tfaScan')}</p>
+          <Muted>{t('tfaScan')}</Muted>
           {s.qr && (
             <img
-              className="qr"
+              className="mx-auto block bg-white"
               alt={s.url}
               width="200"
               height="200"
@@ -177,10 +184,10 @@ function SetUpApp(props: { onClose: () => void; onDone: (codes: string[]) => voi
             />
           )}
           <Field label={t('tfaSecret')}>
-            <input value={s.secret} readOnly onFocus={(e) => e.target.select()} />
+            <Input className="font-mono" value={s.secret} readOnly onFocus={(e) => e.target.select()} />
           </Field>
           <Field label={t('verificationCode')} hint={t('tfaEnterFirst')}>
-            <input
+            <Input
               value={code}
               onChange={(e) => setCode(e.target.value)}
               inputMode="numeric"
@@ -210,7 +217,7 @@ function CodeDialog(props: {
       onClose={props.onClose}
     >
       <Field label={t('verificationCode')} hint={t('appOrBackupCode')}>
-        <input value={code} onChange={(e) => setCode(e.target.value)} autoComplete="one-time-code" required />
+        <Input value={code} onChange={(e) => setCode(e.target.value)} autoComplete="one-time-code" required />
       </Field>
     </FormDialog>
   )
@@ -219,14 +226,23 @@ function CodeDialog(props: {
 function BackupCodes(props: { codes: string[]; onClose: () => void }) {
   return (
     <PanelDialog title={t('backupCodes')} onClose={props.onClose}>
-      <p className="muted">{t('backupCodesText')}</p>
-      <pre className="codes">{props.codes.join('\n')}</pre>
+      <Muted>{t('backupCodesText')}</Muted>
+      <Codes>{props.codes.join('\n')}</Codes>
     </PanelDialog>
   )
 }
 
+/** Secrets shown once, selected whole with a click. */
+function Codes(props: { children: string }) {
+  return (
+    <pre className="rounded-md bg-muted px-3 py-2.5 font-mono text-sm leading-relaxed break-all whitespace-pre-wrap select-all">
+      {props.children}
+    </pre>
+  )
+}
+
 function date(ts: number | null): string {
-  return ts ? new Date(ts * 1000).toLocaleString() : '—'
+  return ts ? dateTime(new Date(ts * 1000)) : '—'
 }
 
 function Tokens(props: { me: User }) {
@@ -239,56 +255,61 @@ function Tokens(props: { me: User }) {
 
   const tokens = data?.data ?? []
   return (
-    <div className="panel-box">
-      <div className="toolbar">
-        <h3>{t('apiTokens')}</h3>
-        <button type="button" onClick={() => setCreating(true)}>
+    <Section
+      title={t('apiTokens')}
+      actions={
+        <Button variant="outline" onClick={() => setCreating(true)}>
           {t('newToken')}
-        </button>
-      </div>
-      <p className="muted small">{t('apiTokensHint')}</p>
-      {(error || actionError) && <p className="error">{error || actionError}</p>}
+        </Button>
+      }
+    >
+      <Muted className="mb-3">{t('apiTokensHint')}</Muted>
+      <ErrorText className="mb-3">{error || actionError}</ErrorText>
       {tokens.length > 0 && (
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>{t('name')}</th>
-                {props.me.is_admin && <th>{t('owner')}</th>}
-                <th>{t('permissions')}</th>
-                <th>{t('expires')}</th>
-                <th>{t('lastUsed')}</th>
-                <th>{t('actions')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {tokens.map((tk) => (
-                <tr key={tk.guid}>
-                  <td>{tk.name}</td>
-                  {props.me.is_admin && <td>{tk.user_name}</td>}
-                  <td className="wrap small">{tk.permissions.map(permName).join(', ')}</td>
-                  <td>{tk.expires_at ? date(tk.expires_at) : t('never')}</td>
-                  <td>{date(tk.last_used_at)}</td>
-                  <td className="row-actions">
-                    <button
-                      type="button"
-                      className="danger"
-                      onClick={() => {
-                        if (!confirm(t('deleteNamedConfirm', { name: tk.name }))) return
-                        void api('DELETE', `/api/tokens/${tk.guid}`).then(
-                          () => setActionError(''),
-                          (err) => setActionError(errorText(err)),
-                        ).finally(() => void reload())
-                      }}
+        <DataTable actions>
+          <TableHeader>
+            <TableRow>
+              <TableHead>{t('name')}</TableHead>
+              {props.me.is_admin && <TableHead>{t('owner')}</TableHead>}
+              <TableHead>{t('permissions')}</TableHead>
+              <TableHead>{t('expires')}</TableHead>
+              <TableHead>{t('lastUsed')}</TableHead>
+              <TableHead className="text-right">{t('actions')}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {tokens.map((tk) => (
+              <TableRow key={tk.guid}>
+                <TableCell>{tk.name}</TableCell>
+                {props.me.is_admin && <TableCell>{tk.user_name}</TableCell>}
+                <TableCell className="max-w-64 min-w-32 text-xs whitespace-normal">
+                  {tk.permissions.map(permName).join(', ')}
+                </TableCell>
+                <TableCell>{tk.expires_at ? date(tk.expires_at) : t('never')}</TableCell>
+                <TableCell>{date(tk.last_used_at)}</TableCell>
+                <TableCell>
+                  <RowActions>
+                    <Button
+                      variant="destructive"
+                      size="sm"
+                      onClick={() =>
+                        void (async () => {
+                          if (!(await confirmDialog(t('deleteNamedConfirm', { name: tk.name })))) return
+                          void api('DELETE', `/api/tokens/${tk.guid}`).then(
+                            () => setActionError(''),
+                            (err) => setActionError(errorText(err)),
+                          ).finally(() => void reload())
+                        })()
+                      }
                     >
                       {t('delete')}
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                    </Button>
+                  </RowActions>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </DataTable>
       )}
       {creating && (
         <NewToken
@@ -302,11 +323,11 @@ function Tokens(props: { me: User }) {
       )}
       {created && (
         <PanelDialog title={t('tokenCreated')} onClose={() => setCreated(undefined)}>
-          <p className="muted">{t('tokenCreatedText')}</p>
-          <pre className="codes">{created}</pre>
+          <Muted>{t('tokenCreatedText')}</Muted>
+          <Codes>{created}</Codes>
         </PanelDialog>
       )}
-    </div>
+    </Section>
   )
 }
 
@@ -346,33 +367,31 @@ function NewToken(props: { me: User; onClose: () => void; onCreated: (token: str
   return (
     <FormDialog title={t('newToken')} onSubmit={save} onClose={props.onClose}>
       <Field label={t('name')}>
-        <input value={name} onChange={(e) => setName(e.target.value)} maxLength={64} required />
+        <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={64} required />
       </Field>
       <Field label={t('expiresDays')} hint={t('expiresDaysHint')}>
-        <input
+        <Input
           type="number"
           min={1}
           max={3650}
           value={days}
           onChange={(e) => setDays(e.target.value)}
-          className="narrow"
+          className="w-24"
         />
       </Field>
-      <fieldset className="checks">
-        <legend>{t('permissions')}</legend>
+      <FieldSet className="gap-2">
+        <FieldLegend variant="label">{t('permissions')}</FieldLegend>
         {(perms.data ?? []).map((p) => (
-          <label key={p.id} className="check">
-            <input
-              type="checkbox"
-              checked={chosen.includes(p.id)}
-              onChange={(e) =>
-                setChosen(e.target.checked ? [...chosen, p.id] : chosen.filter((x) => x !== p.id))
-              }
-            />
-            <code>{p.name}</code>
-          </label>
+          <CheckField
+            key={p.id}
+            checked={chosen.includes(p.id)}
+            onChange={(checked) =>
+              setChosen(checked ? [...chosen, p.id] : chosen.filter((x) => x !== p.id))
+            }
+            label={<code className="font-mono text-xs">{p.name}</code>}
+          />
         ))}
-      </fieldset>
+      </FieldSet>
     </FormDialog>
   )
 }

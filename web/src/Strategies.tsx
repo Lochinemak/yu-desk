@@ -1,7 +1,28 @@
 import { useState } from 'react'
 import { api, listAll, type Device, type DeviceGroup, type Strategy, type User } from './api'
 import { errorText, t } from './i18n'
-import { Field, FormDialog } from './ui'
+import { RefreshCwIcon } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import {
+  CheckField,
+  CheckGroup,
+  confirmDialog,
+  DataTable,
+  Empty,
+  ErrorText,
+  Field,
+  FormDialog,
+  Loading,
+  Muted,
+  PageHeader,
+  RowActions,
+  RowMenu,
+  RowMenuItem,
+  StateBadge,
+} from './ui'
 import { useLoader } from './useLoader'
 
 interface Catalog {
@@ -40,108 +61,108 @@ export function Strategies() {
   const strategies = data?.strategies ?? []
   return (
     <section>
-      <div className="toolbar">
-        <h2>
-          {t('strategies')} <span className="count">{data ? strategies.length : ''}</span>
-        </h2>
-        <button type="button" onClick={() => void reload()} disabled={loading}>
+      <PageHeader title={t('strategies')} count={data ? strategies.length : undefined}>
+        <Button variant="outline" onClick={() => void reload()} disabled={loading}>
+          <RefreshCwIcon />
           {t('refresh')}
-        </button>
-        <button type="button" className="primary" onClick={() => setDialog({ kind: 'edit' })}>
-          {t('newStrategy')}
-        </button>
-      </div>
-      <p className="muted">{t('strategyIntro')}</p>
-      {(error || actionError) && (
-        <p className="error" role="alert">
-          {error || actionError}
-        </p>
-      )}
-      {!data && loading && <p className="muted">{t('loading')}</p>}
-      {data && strategies.length === 0 && <p className="muted">{t('noStrategies')}</p>}
+        </Button>
+        <Button onClick={() => setDialog({ kind: 'edit' })}>{t('newStrategy')}</Button>
+      </PageHeader>
+      <Muted className="mb-4">{t('strategyIntro')}</Muted>
+      <ErrorText className="mb-3">{error || actionError}</ErrorText>
+      {!data && loading && <Loading />}
+      {data && strategies.length === 0 && <Empty>{t('noStrategies')}</Empty>}
       {strategies.length > 0 && (
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>{t('name')}</th>
-                <th>{t('status')}</th>
-                <th>{t('options')}</th>
-                <th>{t('assignedTo')}</th>
-                <th>{t('note')}</th>
-                <th>{t('actions')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {strategies.map((s) => (
-                <tr key={s.guid}>
-                  <td>
+        <DataTable actions>
+          <TableHeader>
+            <TableRow>
+              <TableHead>{t('name')}</TableHead>
+              <TableHead>{t('status')}</TableHead>
+              <TableHead>{t('options')}</TableHead>
+              <TableHead>{t('assignedTo')}</TableHead>
+              <TableHead>{t('note')}</TableHead>
+              <TableHead className="text-right">{t('actions')}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {strategies.map((s) => (
+              <TableRow key={s.guid}>
+                <TableCell>
+                  <div className="flex items-center gap-2">
                     {s.name}
-                    {s.is_default && <span className="badge on">{t('defaultStrategy')}</span>}
-                  </td>
-                  <td>
-                    <span className={s.enabled ? 'badge on' : 'badge'}>
-                      {s.enabled ? t('strategyOn') : t('strategyOff')}
-                    </span>
-                  </td>
-                  <td className="wrap mono small">
-                    {Object.entries(s.options)
-                      .map(([k, v]) => `${k}=${v}`)
-                      .join(', ')}
-                  </td>
-                  <td className="wrap">
-                    {t('assignedCounts', {
-                      devices: String(s.devices.length),
-                      users: String(s.users.length),
-                      groups: String(s.device_groups.length),
-                    })}
-                  </td>
-                  <td>{s.note}</td>
-                  <td className="row-actions">
-                    <button type="button" onClick={() => setDialog({ kind: 'edit', strategy: s })}>
+                    {s.is_default && <StateBadge on>{t('defaultStrategy')}</StateBadge>}
+                  </div>
+                </TableCell>
+                <TableCell>
+                  <StateBadge on={s.enabled}>
+                    {s.enabled ? t('strategyOn') : t('strategyOff')}
+                  </StateBadge>
+                </TableCell>
+                <TableCell className="max-w-72 min-w-40 font-mono text-xs break-words whitespace-normal">
+                  {Object.entries(s.options)
+                    .map(([k, v]) => `${k}=${v}`)
+                    .join(', ')}
+                </TableCell>
+                <TableCell className="min-w-40 whitespace-normal">
+                  {t('assignedCounts', {
+                    devices: String(s.devices.length),
+                    users: String(s.users.length),
+                    groups: String(s.device_groups.length),
+                  })}
+                </TableCell>
+                <TableCell className="max-w-64 min-w-32 whitespace-normal">{s.note}</TableCell>
+                <TableCell>
+                  <RowActions>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setDialog({ kind: 'edit', strategy: s })}
+                    >
                       {t('edit')}
-                    </button>
-                    <button
-                      type="button"
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
                       onClick={() => setDialog({ kind: 'assign', strategy: s })}
                     >
                       {t('assign')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void act(() => api('PUT', `/api/strategies/${s.guid}/status`, !s.enabled))
-                      }
-                    >
-                      {s.enabled ? t('disable') : t('enable')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void act(() =>
-                          api('PATCH', `/api/strategies/${s.guid}`, { is_default: !s.is_default }),
-                        )
-                      }
-                    >
-                      {s.is_default ? t('unsetDefault') : t('setDefault')}
-                    </button>
-                    <button
-                      type="button"
-                      className="danger"
-                      onClick={() => {
-                        if (confirm(t('deleteNamedConfirm', { name: s.name }))) {
-                          void act(() => api('DELETE', `/api/strategies/${s.guid}`))
+                    </Button>
+                    <RowMenu>
+                      <RowMenuItem
+                        onClick={() =>
+                          void act(() => api('PUT', `/api/strategies/${s.guid}/status`, !s.enabled))
                         }
-                      }}
-                    >
-                      {t('delete')}
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                      >
+                        {s.enabled ? t('disable') : t('enable')}
+                      </RowMenuItem>
+                      <RowMenuItem
+                        onClick={() =>
+                          void act(() =>
+                            api('PATCH', `/api/strategies/${s.guid}`, { is_default: !s.is_default }),
+                          )
+                        }
+                      >
+                        {s.is_default ? t('unsetDefault') : t('setDefault')}
+                      </RowMenuItem>
+                      <RowMenuItem
+                        danger
+                        onClick={() =>
+                          void (async () => {
+                            if (await confirmDialog(t('deleteNamedConfirm', { name: s.name }))) {
+                              void act(() => api('DELETE', `/api/strategies/${s.guid}`))
+                            }
+                          })()
+                        }
+                      >
+                        {t('delete')}
+                      </RowMenuItem>
+                    </RowMenu>
+                  </RowActions>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </DataTable>
       )}
       {data && dialog?.kind === 'edit' && (
         <EditStrategy strategy={dialog.strategy} catalog={data.catalog} onClose={close} />
@@ -191,71 +212,75 @@ function EditStrategy(props: { strategy?: Strategy; catalog: Catalog; onClose: (
       onClose={props.onClose}
     >
       <Field label={t('name')}>
-        <input value={name} onChange={(e) => setName(e.target.value)} maxLength={64} required />
+        <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={64} required />
       </Field>
-      <fieldset className="choices">
-        <legend>{t('options')}</legend>
-        <p className="muted small">{t('strategyOptionsHint')}</p>
+      <CheckGroup legend={t('options')} className="flex flex-col gap-2">
+        <Muted className="text-xs">{t('strategyOptionsHint')}</Muted>
         <datalist id="strategy-options">
           {Object.keys(catalog.known).map((k) => (
-            <option key={k} value={k} />
+            <NativeSelectOption key={k} value={k} />
           ))}
         </datalist>
         {rows.map(([k, v], i) => {
           const values = catalog.known[k.trim()] ?? []
           return (
-            <div key={i} className="option-row">
-              <input
+            <div key={i} className="grid grid-cols-[1.3fr_1fr_auto] items-center gap-2">
+              <Input
                 list="strategy-options"
                 aria-label={t('optionName')}
                 placeholder={t('optionName')}
                 value={k}
                 onChange={(e) => change(i, 0, e.target.value)}
-                className="mono"
+                className="font-mono"
               />
               {values.length > 0 ? (
-                <select
+                <NativeSelect
+                  className="w-full"
                   aria-label={t('optionValue')}
                   value={v}
                   onChange={(e) => change(i, 1, e.target.value)}
                 >
-                  <option value="">{t('optionUnset')}</option>
+                  <NativeSelectOption value="">{t('optionUnset')}</NativeSelectOption>
                   {values.map((x) => (
-                    <option key={x} value={x}>
+                    <NativeSelectOption key={x} value={x}>
                       {x}
-                    </option>
+                    </NativeSelectOption>
                   ))}
-                  {v && !values.includes(v) && <option value={v}>{v}</option>}
-                </select>
+                  {v && !values.includes(v) && <NativeSelectOption value={v}>{v}</NativeSelectOption>}
+                </NativeSelect>
               ) : (
-                <input
+                <Input
                   aria-label={t('optionValue')}
                   placeholder={t('optionValue')}
                   value={v}
                   onChange={(e) => change(i, 1, e.target.value)}
-                  className="mono"
+                  className="font-mono"
                 />
               )}
-              <button
+              <Button
                 type="button"
-                className="link"
+                variant="ghost"
+                size="sm"
                 onClick={() => setRows((old) => old.filter((_, j) => j !== i))}
               >
                 {t('remove')}
-              </button>
+              </Button>
             </div>
           )
         })}
-        <button type="button" onClick={() => setRows((old) => [...old, ['', '']])}>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="self-start"
+          onClick={() => setRows((old) => [...old, ['', '']])}
+        >
           {t('addOption')}
-        </button>
-      </fieldset>
-      <label className="check">
-        <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
-        {t('strategyEnabled')}
-      </label>
+        </Button>
+      </CheckGroup>
+      <CheckField label={t('strategyEnabled')} checked={enabled} onChange={setEnabled} />
       <Field label={t('note')}>
-        <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} />
+        <Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} />
       </Field>
     </FormDialog>
   )
@@ -316,63 +341,70 @@ function AssignStrategy(props: {
       onSubmit={save}
       onClose={props.onClose}
     >
-      <p className="muted small">{t('assignHint')}</p>
+      <Muted className="text-xs">{t('assignHint')}</Muted>
       {props.devices.length > 0 && (
-        <fieldset className="choices">
-          <legend>{t('devices')}</legend>
+        <CheckGroup legend={t('devices')} className="flex flex-wrap gap-x-4 gap-y-2">
           {props.devices.map((d) => {
             const other = current((s) => s.devices, d.id)
             return (
-              <label key={d.id}>
-                <input
-                  type="checkbox"
-                  checked={devices.has(d.id)}
-                  onChange={() => toggle(devices, setDevices, d.id)}
-                />
-                <span className="mono">{d.id}</span>
-                {d.device_name && <span className="muted"> · {d.device_name}</span>}
-                {other && <span className="muted small"> ({other})</span>}
-              </label>
+              <CheckField
+                key={d.id}
+                checked={devices.has(d.id)}
+                onChange={() => toggle(devices, setDevices, d.id)}
+                label={
+                  <>
+                    <span className="font-mono">{d.id}</span>
+                    {d.device_name && (
+                      <span className="text-muted-foreground"> · {d.device_name}</span>
+                    )}
+                    {other && <span className="text-xs text-muted-foreground"> ({other})</span>}
+                  </>
+                }
+              />
             )
           })}
-        </fieldset>
+        </CheckGroup>
       )}
-      <fieldset className="choices">
-        <legend>{t('usersOwningDevices')}</legend>
+      <CheckGroup legend={t('usersOwningDevices')} className="flex flex-wrap gap-x-4 gap-y-2">
         {props.users.map((u) => {
           const other = current((s) => s.users, u.name)
           return (
-            <label key={u.guid}>
-              <input
-                type="checkbox"
-                checked={users.has(u.name)}
-                onChange={() => toggle(users, setUsers, u.name)}
-              />
-              {u.name}
-              {other && <span className="muted small"> ({other})</span>}
-            </label>
+            <CheckField
+              key={u.guid}
+              checked={users.has(u.name)}
+              onChange={() => toggle(users, setUsers, u.name)}
+              label={
+                <>
+                  {u.name}
+                  {other && <span className="text-xs text-muted-foreground"> ({other})</span>}
+                </>
+              }
+            />
           )
         })}
-      </fieldset>
+      </CheckGroup>
       {props.groups.length > 0 && (
-        <fieldset className="choices">
-          <legend>{t('deviceGroups')}</legend>
+        <CheckGroup legend={t('deviceGroups')} className="flex flex-wrap gap-x-4 gap-y-2">
           {props.groups.map((g) => {
             const other = current((s) => s.device_groups, g.name)
             return (
-              <label key={g.guid}>
-                <input
-                  type="checkbox"
-                  checked={groups.has(g.name)}
-                  onChange={() => toggle(groups, setGroups, g.name)}
-                />
-                {g.name}
-                {other && <span className="muted small"> ({other})</span>}
-              </label>
+              <CheckField
+                key={g.guid}
+                checked={groups.has(g.name)}
+                onChange={() => toggle(groups, setGroups, g.name)}
+                label={
+                  <>
+                    {g.name}
+                    {other && <span className="text-xs text-muted-foreground"> ({other})</span>}
+                  </>
+                }
+              />
             )
           })}
-        </fieldset>
+        </CheckGroup>
       )}
     </FormDialog>
   )
 }
+
+/** A bordered group of checkboxes or rows under a legend. */

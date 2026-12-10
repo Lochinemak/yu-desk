@@ -1,14 +1,32 @@
 import { useEffect, useState } from 'react'
 import { api, can, listAll, P, type Device, type DeviceGroup, type User } from './api'
 import { errorText, t } from './i18n'
-import { Field, FormDialog } from './ui'
+import { RefreshCwIcon } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import {
+  confirmDialog,
+  DataTable,
+  dateTime,
+  Empty,
+  ErrorText,
+  Field,
+  FormDialog,
+  Loading,
+  PageHeader,
+  RowActions,
+  StateBadge,
+  WarnBadge,
+} from './ui'
 import { useLoader } from './useLoader'
 
 function localTime(iso: string): string {
   if (!iso) return ''
   // The server sends UTC without a zone suffix.
   const date = new Date(iso.endsWith('Z') ? iso : `${iso}Z`)
-  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString()
+  return Number.isNaN(date.getTime()) ? iso : dateTime(date)
 }
 
 export function Devices(props: { me: User }) {
@@ -30,7 +48,7 @@ export function Devices(props: { me: User }) {
   }, [reload])
 
   async function remove(device: Device) {
-    if (!confirm(t('deleteDeviceConfirm', { id: device.id }))) return
+    if (!(await confirmDialog(t('deleteDeviceConfirm', { id: device.id })))) return
     try {
       await api('DELETE', `/api/devices/${device.guid}`)
       setActionError('')
@@ -53,88 +71,88 @@ export function Devices(props: { me: User }) {
   const devices = data ?? []
   return (
     <section>
-      <div className="toolbar">
-        <h2>
-          {t('devices')} <span className="count">{data ? devices.length : ''}</span>
-        </h2>
-        <button type="button" onClick={() => void reload()} disabled={loading}>
+      <PageHeader title={t('devices')} count={data ? devices.length : undefined}>
+        <Button variant="outline" onClick={() => void reload()} disabled={loading}>
+          <RefreshCwIcon />
           {t('refresh')}
-        </button>
-      </div>
-      {(error || actionError) && (
-        <p className="error" role="alert">
-          {error || actionError}
-        </p>
-      )}
-      {!data && loading && <p className="muted">{t('loading')}</p>}
-      {data && devices.length === 0 && (
-        <p className="empty">{admin ? t('noDevices') : t('noOwnDevices')}</p>
-      )}
+        </Button>
+      </PageHeader>
+      <ErrorText className="mb-3">{error || actionError}</ErrorText>
+      {!data && loading && <Loading />}
+      {data && devices.length === 0 && <Empty>{admin ? t('noDevices') : t('noOwnDevices')}</Empty>}
       {devices.length > 0 && (
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>{t('status')}</th>
-                <th>{t('id')}</th>
-                <th>{t('deviceName')}</th>
-                <th>{t('owner')}</th>
-                <th>{t('deviceGroup')}</th>
-                <th>{t('strategy')}</th>
-                <th>{t('system')}</th>
-                <th>{t('version')}</th>
-                <th>{t('address')}</th>
-                <th>{t('lastOnline')}</th>
-                <th>{t('note')}</th>
-                {anyAction && <th>{t('actions')}</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {devices.map((d) => (
-                <tr key={d.guid}>
-                  <td>
-                    <span className={d.is_online ? 'badge on' : 'badge'}>
-                      {d.is_online ? t('online') : t('offline')}
-                    </span>
-                    {d.status === 0 && <span className="badge off">{t('disabled')}</span>}
-                  </td>
-                  <td className="mono">{d.id}</td>
-                  <td>
-                    {d.device_name}
-                    {d.device_username && <span className="muted"> · {d.device_username}</span>}
-                  </td>
-                  <td>{d.user_name || <span className="muted">{t('unassigned')}</span>}</td>
-                  <td>{d.device_group_name}</td>
-                  <td>{d.strategy_name}</td>
-                  <td>{d.os}</td>
-                  <td>{d.version}</td>
-                  <td className="mono">{d.ip}</td>
-                  <td>{localTime(d.last_online)}</td>
-                  <td>{d.note}</td>
-                  {anyAction && (
-                    <td className="row-actions">
+        <DataTable actions={anyAction}>
+          <TableHeader>
+            <TableRow>
+              <TableHead>{t('id')}</TableHead>
+              <TableHead>{t('status')}</TableHead>
+              <TableHead>{t('deviceName')}</TableHead>
+              <TableHead>{t('owner')}</TableHead>
+              <TableHead>{t('deviceGroup')}</TableHead>
+              <TableHead>{t('strategy')}</TableHead>
+              <TableHead>{t('system')}</TableHead>
+              <TableHead>{t('version')}</TableHead>
+              <TableHead>{t('address')}</TableHead>
+              <TableHead>{t('lastOnline')}</TableHead>
+              <TableHead>{t('note')}</TableHead>
+              {anyAction && <TableHead className="text-right">{t('actions')}</TableHead>}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {devices.map((d) => (
+              <TableRow key={d.guid}>
+                <TableCell className="font-mono">{d.id}</TableCell>
+                <TableCell>
+                  <div className="flex gap-1">
+                    <StateBadge on={d.is_online}>{d.is_online ? t('online') : t('offline')}</StateBadge>
+                    {d.status === 0 && <WarnBadge>{t('disabled')}</WarnBadge>}
+                  </div>
+                </TableCell>
+                <TableCell>
+                  {d.device_name}
+                  {d.device_username && (
+                    <span className="text-muted-foreground"> · {d.device_username}</span>
+                  )}
+                </TableCell>
+                <TableCell>
+                  {d.user_name || <span className="text-muted-foreground">{t('unassigned')}</span>}
+                </TableCell>
+                <TableCell>{d.device_group_name}</TableCell>
+                <TableCell>{d.strategy_name}</TableCell>
+                <TableCell>{d.os}</TableCell>
+                <TableCell>{d.version}</TableCell>
+                <TableCell className="font-mono">{d.ip}</TableCell>
+                <TableCell>{localTime(d.last_online)}</TableCell>
+                <TableCell className="max-w-64 min-w-32 whitespace-normal">{d.note}</TableCell>
+                {anyAction && (
+                  <TableCell>
+                    <RowActions>
                       {canEdit && (
-                        <button type="button" onClick={() => setEditing(d)}>
+                        <Button variant="outline" size="sm" onClick={() => setEditing(d)}>
                           {t('edit')}
-                        </button>
+                        </Button>
                       )}
                       {canToggle && (
-                        <button type="button" onClick={() => void setEnabled(d, d.status === 0)}>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => void setEnabled(d, d.status === 0)}
+                        >
                           {d.status === 0 ? t('enable') : t('disable')}
-                        </button>
+                        </Button>
                       )}
                       {canDelete && (
-                        <button type="button" className="danger" onClick={() => void remove(d)}>
+                        <Button variant="destructive" size="sm" onClick={() => void remove(d)}>
                           {t('delete')}
-                        </button>
+                        </Button>
                       )}
-                    </td>
-                  )}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                    </RowActions>
+                  </TableCell>
+                )}
+              </TableRow>
+            ))}
+          </TableBody>
+        </DataTable>
       )}
       {editing && (
         <EditDevice
@@ -172,34 +190,34 @@ function EditDevice(props: { device: Device; onClose: () => void }) {
       onClose={props.onClose}
     >
       <Field label={t('owner')}>
-        <select value={owner} onChange={(e) => setOwner(e.target.value)}>
-          <option value="">{t('unassigned')}</option>
+        <NativeSelect className="w-full" value={owner} onChange={(e) => setOwner(e.target.value)}>
+          <NativeSelectOption value="">{t('unassigned')}</NativeSelectOption>
           {(users.data ?? []).map((u) => (
-            <option key={u.guid} value={u.name}>
+            <NativeSelectOption key={u.guid} value={u.name}>
               {u.name}
-            </option>
+            </NativeSelectOption>
           ))}
           {/* Keep the current owner selectable while the list is still loading. */}
           {owner && !users.data?.some((u) => u.name === owner) && (
-            <option value={owner}>{owner}</option>
+            <NativeSelectOption value={owner}>{owner}</NativeSelectOption>
           )}
-        </select>
+        </NativeSelect>
       </Field>
       <Field label={t('deviceGroup')}>
-        <select value={group} onChange={(e) => setGroup(e.target.value)}>
-          <option value="">{t('noDeviceGroup')}</option>
+        <NativeSelect className="w-full" value={group} onChange={(e) => setGroup(e.target.value)}>
+          <NativeSelectOption value="">{t('noDeviceGroup')}</NativeSelectOption>
           {(groups.data ?? []).map((g) => (
-            <option key={g.guid} value={g.name}>
+            <NativeSelectOption key={g.guid} value={g.name}>
               {g.name}
-            </option>
+            </NativeSelectOption>
           ))}
           {group && !groups.data?.some((g) => g.name === group) && (
-            <option value={group}>{group}</option>
+            <NativeSelectOption value={group}>{group}</NativeSelectOption>
           )}
-        </select>
+        </NativeSelect>
       </Field>
       <Field label={t('note')}>
-        <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} />
+        <Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} />
       </Field>
     </FormDialog>
   )

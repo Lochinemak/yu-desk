@@ -1,7 +1,10 @@
 import { useState } from 'react'
 import { api, type User } from './api'
-import { errorText, t, toggleLang } from './i18n'
-import { Field } from './ui'
+import { errorText, t } from './i18n'
+import { LanguageMenu } from './menus'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { CheckField, ErrorText, Field, FieldGrid, Muted, Notice, PageHeader, Panel, Row } from './ui'
 import { useLoader } from './useLoader'
 
 interface ClientConfig {
@@ -28,9 +31,10 @@ const DOWNLOADS = 'https://github.com/rustdesk/rustdesk/releases/latest'
 function Copy(props: { text: string }) {
   const [done, setDone] = useState(false)
   return (
-    <button
+    <Button
       type="button"
-      className="small-button"
+      variant="outline"
+      size="sm"
       onClick={() =>
         void navigator.clipboard.writeText(props.text).then(() => {
           setDone(true)
@@ -39,15 +43,29 @@ function Copy(props: { text: string }) {
       }
     >
       {done ? t('copied') : t('copy')}
-    </button>
+    </Button>
+  )
+}
+
+/** A value to copy, shown in a box with its copy button beside it. */
+function Code(props: { text: string; children?: string }) {
+  return (
+    <div className="flex items-center gap-2">
+      <code className="min-w-0 flex-1 rounded-md bg-muted px-2 py-1.5 font-mono text-sm break-all select-all">
+        {props.children ?? props.text}
+      </code>
+      <Copy text={props.text} />
+    </div>
   )
 }
 
 function Value(props: { label: string; value: string }) {
   return (
-    <div className="setup-value">
-      <span className="muted">{props.label}</span>
-      <code>{props.value || '—'}</code>
+    <div className="flex items-center gap-2">
+      <span className="w-24 shrink-0 text-sm text-muted-foreground">{props.label}</span>
+      <code className="min-w-0 flex-1 rounded-md bg-muted px-2 py-1.5 font-mono text-sm break-all">
+        {props.value || '—'}
+      </code>
       {props.value && <Copy text={props.value} />}
     </div>
   )
@@ -60,73 +78,63 @@ export function ClientSetup(props: { me?: User }) {
   const c = data
 
   return (
-    <section className="setup">
-      <div className="toolbar">
-        <h2>{t('clientSetup')}</h2>
-      </div>
+    <section>
+      <PageHeader title={t('clientSetup')} />
       {props.me?.is_admin && <SetupSettings onSaved={() => void reload()} />}
-      {error && <p className="error">{error}</p>}
-      {c && !c.host && <p className="notice">{t('setupNoHost')}</p>}
+      <ErrorText className="mb-3">{error}</ErrorText>
+      {c && !c.host && <Notice>{t('setupNoHost')}</Notice>}
       {c && c.host && (
         <>
-          <p className="muted">
+          <Muted className="mb-4">
             {t('setupIntro')}{' '}
-            <a href={DOWNLOADS} target="_blank" rel="noreferrer">
+            <a className="text-primary hover:underline" href={DOWNLOADS} target="_blank" rel="noreferrer">
               {t('setupDownload')}
             </a>
-          </p>
+          </Muted>
 
-          <div className="panel-box">
-            <h3>{t('setupWindows')}</h3>
-            <p>{t('setupWindowsText')}</p>
+          <Panel title={t('setupWindows')}>
+            <p className="text-sm">{t('setupWindowsText')}</p>
             {c.file_name_ok ? (
-              <div className="setup-value">
-                <code className="wrap-all">{c.file_name}</code>
-                <Copy text={c.file_name} />
-              </div>
+              <Code text={c.file_name} />
             ) : (
-              <p className="notice">{t('setupNameTooLong')}</p>
+              <Notice className="mb-0">{t('setupNameTooLong')}</Notice>
             )}
-          </div>
+          </Panel>
 
-          <div className="panel-box setup-phone">
-            <div>
-              <h3>{t('setupPhone')}</h3>
-              <p>{t('setupPhoneText')}</p>
+          <Panel>
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="flex min-w-0 flex-1 basis-64 flex-col gap-3">
+                <h3 className="text-base font-semibold">{t('setupPhone')}</h3>
+                <p className="text-sm">{t('setupPhoneText')}</p>
+              </div>
+              {c.qr && (
+                <img
+                  className="rounded-md bg-white p-2"
+                  alt={t('setupPhone')}
+                  width="200"
+                  height="200"
+                  src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(c.qr)}`}
+                />
+              )}
             </div>
-            {c.qr && (
-              <img
-                className="qr"
-                alt={t('setupPhone')}
-                width="200"
-                height="200"
-                src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(c.qr)}`}
-              />
-            )}
-          </div>
+          </Panel>
 
-          <div className="panel-box">
-            <h3>{t('setupDesktop')}</h3>
-            <p>{t('setupDesktopText')}</p>
-            <div className="setup-value">
-              <code className="wrap-all">{c.config}</code>
-              <Copy text={c.config} />
-            </div>
-            <p className="muted small">{t('setupCommandLine')}</p>
-            <div className="setup-value">
-              <code className="wrap-all">rustdesk --config {c.config}</code>
-              <Copy text={`rustdesk --config ${c.config}`} />
-            </div>
-          </div>
+          <Panel title={t('setupDesktop')}>
+            <p className="text-sm">{t('setupDesktopText')}</p>
+            <Code text={c.config} />
+            <Muted>{t('setupCommandLine')}</Muted>
+            <Code text={`rustdesk --config ${c.config}`} />
+          </Panel>
 
-          <div className="panel-box">
-            <h3>{t('setupManual')}</h3>
-            <p>{t('setupManualText')}</p>
-            <Value label={t('idServer')} value={c.host} />
-            <Value label={t('relayServer')} value={c.relay} />
-            <Value label={t('apiServer')} value={c.api} />
-            <Value label="Key" value={c.key} />
-          </div>
+          <Panel title={t('setupManual')}>
+            <p className="text-sm">{t('setupManualText')}</p>
+            <div className="flex flex-col gap-2">
+              <Value label={t('idServer')} value={c.host} />
+              <Value label={t('relayServer')} value={c.relay} />
+              <Value label={t('apiServer')} value={c.api} />
+              <Value label="Key" value={c.key} />
+            </div>
+          </Panel>
         </>
       )}
     </section>
@@ -137,7 +145,7 @@ function SetupSettings(props: { onSaved: () => void }) {
   const { data, error, reload } = useLoader(() => api<ClientSettings>('GET', '/api/settings/client-config'))
   return (
     <>
-      {error && <p className="error">{error}</p>}
+      <ErrorText className="mb-3">{error}</ErrorText>
       {data && (
         <SetupForm
           key={JSON.stringify(data)}
@@ -179,58 +187,52 @@ function SetupForm(props: { data: ClientSettings; onSaved: () => void }) {
   }
 
   return (
-    <form
-      className="panel-box"
-      onSubmit={(e) => {
-        e.preventDefault()
-        void save()
-      }}
-    >
-      <h3>{t('setupSettings')}</h3>
-      <p className="muted small">{t('setupSettingsHint')}</p>
-      <div className="form-grid">
-        <Field label={t('idServer')}>
-          <input value={host} onChange={(e) => setHost(e.target.value)} placeholder={props.data.default_host} />
-        </Field>
-        <Field label={t('relayServer')} hint={t('setupRelayHint')}>
-          <input value={relay} onChange={(e) => setRelay(e.target.value)} />
-        </Field>
-        <Field label={t('apiServer')}>
-          <input
-            value={apiServer}
-            onChange={(e) => setApiServer(e.target.value)}
-            placeholder={props.data.default_api}
-          />
-        </Field>
-      </div>
-      <label className="check">
-        <input type="checkbox" checked={shared} onChange={(e) => setShared(e.target.checked)} />
-        {t('setupPublic')}
-      </label>
-      <div className="row-actions">
-        <button type="submit" className="primary">
-          {t('save')}
-        </button>
-      </div>
-      {message && <p className="notice">{message}</p>}
-      {error && <p className="error">{error}</p>}
-    </form>
+    <Panel title={t('setupSettings')}>
+      <form
+        className="flex flex-col gap-4"
+        onSubmit={(e) => {
+          e.preventDefault()
+          void save()
+        }}
+      >
+        <Muted>{t('setupSettingsHint')}</Muted>
+        <FieldGrid>
+          <Field label={t('idServer')}>
+            <Input value={host} onChange={(e) => setHost(e.target.value)} placeholder={props.data.default_host} />
+          </Field>
+          <Field label={t('relayServer')} hint={t('setupRelayHint')}>
+            <Input value={relay} onChange={(e) => setRelay(e.target.value)} />
+          </Field>
+          <Field label={t('apiServer')}>
+            <Input
+              value={apiServer}
+              onChange={(e) => setApiServer(e.target.value)}
+              placeholder={props.data.default_api}
+            />
+          </Field>
+        </FieldGrid>
+        <CheckField label={t('setupPublic')} checked={shared} onChange={setShared} />
+        <Row>
+          <Button type="submit">{t('save')}</Button>
+        </Row>
+        {message && <Notice className="mb-0">{message}</Notice>}
+        <ErrorText>{error}</ErrorText>
+      </form>
+    </Panel>
   )
 }
 
 /** The same, for people not signed in, when the administrator shares it. */
 export function PublicSetup() {
   return (
-    <main className="public-page">
-      <ClientSetup />
-      <p className="row-actions">
-        <button type="button" className="link" onClick={() => location.assign(location.pathname)}>
+    <main className="mx-auto max-w-3xl px-4 py-6 sm:px-6">
+      <Row className="mb-4 justify-end">
+        <Button type="button" variant="ghost" size="sm" onClick={() => location.assign(location.pathname)}>
           {t('toSignIn')}
-        </button>
-        <button type="button" className="link" onClick={toggleLang}>
-          {t('language')}
-        </button>
-      </p>
+        </Button>
+        <LanguageMenu />
+      </Row>
+      <ClientSetup />
     </main>
   )
 }

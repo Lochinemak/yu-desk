@@ -9,7 +9,31 @@ import {
   type User,
 } from './api'
 import { errorText, t } from './i18n'
-import { Field, FormDialog, PanelDialog } from './ui'
+import { RefreshCwIcon } from 'lucide-react'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import {
+  CheckField,
+  CheckGroup,
+  Chip,
+  confirmDialog,
+  DataTable,
+  Empty,
+  ErrorText,
+  Field,
+  FormDialog,
+  Loading,
+  Muted,
+  PageHeader,
+  Panel,
+  PanelDialog,
+  promptDialog,
+  Row,
+  RowActions,
+} from './ui'
 import { useLoader } from './useLoader'
 
 const READ = 1
@@ -65,7 +89,7 @@ export function AddressBooks(props: { me: User }) {
   const mine = !!profile && (profile.owner === props.me.name || props.me.is_admin)
 
   async function removeBook(target: AbProfile) {
-    if (!confirm(t('deleteBookConfirm', { name: target.name }))) return
+    if (!(await confirmDialog(t('deleteBookConfirm', { name: target.name })))) return
     try {
       await api('DELETE', '/api/ab/shared', [target.guid])
       setActionError('')
@@ -78,57 +102,55 @@ export function AddressBooks(props: { me: User }) {
 
   return (
     <section>
-      <div className="toolbar">
-        <h2>{t('addressBooks')}</h2>
-        <select
-          className="book-select"
+      <PageHeader title={t('addressBooks')}>
+        <NativeSelect
+          className="max-w-80"
           aria-label={t('addressBooks')}
           value={profile ? selected : ''}
           onChange={(e) => setSelected(e.target.value)}
         >
-          <option value="">{t('myAddressBook')}</option>
+          <NativeSelectOption value="">{t('myAddressBook')}</NativeSelectOption>
           {shared.map((b) => (
-            <option key={b.guid} value={b.guid}>
+            <NativeSelectOption key={b.guid} value={b.guid}>
               {b.owner === props.me.name
                 ? b.name
                 : t('sharedBookOption', { name: b.name, owner: b.owner })}
-            </option>
+            </NativeSelectOption>
           ))}
-        </select>
-        <button type="button" onClick={() => setDialog('new')}>
+        </NativeSelect>
+        <Button variant="outline" onClick={() => setDialog('new')}>
           {t('newSharedBook')}
-        </button>
-      </div>
-      {(books.error || actionError) && (
-        <p className="error" role="alert">
-          {books.error || actionError}
-        </p>
-      )}
-      {!books.data && books.loading && <p className="muted">{t('loading')}</p>}
+        </Button>
+      </PageHeader>
+      <ErrorText className="mb-3">{books.error || actionError}</ErrorText>
+      {!books.data && books.loading && <Loading />}
       {profile && (
-        <div className="book-bar">
-          <span className="badge">{ruleLabel(profile.rule)}</span>
-          <span className="muted">
-            {t('bookOwner')}: {profile.owner}
-          </span>
-          {profile.note && <span className="muted">{profile.note}</span>}
-          <span className="spacer" />
-          {profile.rule >= FULL && (
-            <>
-              <button type="button" onClick={() => setDialog('share')}>
-                {t('sharing')}
-              </button>
-              <button type="button" onClick={() => setDialog('edit')}>
-                {t('edit')}
-              </button>
-            </>
-          )}
-          {mine && (
-            <button type="button" className="danger" onClick={() => void removeBook(profile)}>
-              {t('delete')}
-            </button>
-          )}
-        </div>
+        <Panel>
+          <Row className="gap-x-3">
+            <Badge variant="secondary">{ruleLabel(profile.rule)}</Badge>
+            <span className="text-sm text-muted-foreground">
+              {t('bookOwner')}: {profile.owner}
+            </span>
+            {profile.note && <span className="text-sm text-muted-foreground">{profile.note}</span>}
+            <div className="ml-auto flex flex-wrap items-center gap-2">
+              {profile.rule >= FULL && (
+                <>
+                  <Button variant="outline" size="sm" onClick={() => setDialog('share')}>
+                    {t('sharing')}
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={() => setDialog('edit')}>
+                    {t('edit')}
+                  </Button>
+                </>
+              )}
+              {mine && (
+                <Button variant="destructive" size="sm" onClick={() => void removeBook(profile)}>
+                  {t('delete')}
+                </Button>
+              )}
+            </div>
+          </Row>
+        </Panel>
       )}
       {book && <Entries key={book.guid} book={book} />}
       {dialog === 'new' && (
@@ -169,7 +191,7 @@ function Entries(props: { book: Book }) {
   const [actionError, setActionError] = useState('')
 
   async function remove(peer: AbPeer) {
-    if (!confirm(t('removeEntryConfirm', { id: peer.id }))) return
+    if (!(await confirmDialog(t('removeEntryConfirm', { id: peer.id })))) return
     try {
       await api('DELETE', `/api/ab/peer/${book.guid}`, [peer.id])
       setActionError('')
@@ -184,81 +206,79 @@ function Entries(props: { book: Book }) {
   const colorOf = (name: string) => tags.find((x) => x.name === name)?.color
   return (
     <>
-      <div className="toolbar">
-        <h3>
-          {book.name} <span className="count">{data ? peers.length : ''}</span>
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <h3 className="mr-auto text-base font-semibold">
+          {book.name}
+          <span className="ml-2 font-normal text-muted-foreground">{data ? peers.length : ''}</span>
         </h3>
-        <button type="button" onClick={() => void reload()} disabled={loading}>
+        <Button variant="outline" onClick={() => void reload()} disabled={loading}>
+          <RefreshCwIcon />
           {t('refresh')}
-        </button>
+        </Button>
         {canWrite && (
           <>
-            <button type="button" onClick={() => setManagingTags(true)}>
+            <Button variant="outline" onClick={() => setManagingTags(true)}>
               {t('manageTags')}
-            </button>
-            <button type="button" className="primary" onClick={() => setEditing('new')}>
-              {t('addDevice')}
-            </button>
+            </Button>
+            <Button onClick={() => setEditing('new')}>{t('addDevice')}</Button>
           </>
         )}
       </div>
-      {(error || actionError) && (
-        <p className="error" role="alert">
-          {error || actionError}
-        </p>
-      )}
-      {!canWrite && book.rule === READ && <p className="muted">{t('readOnlyBook')}</p>}
-      {!data && loading && <p className="muted">{t('loading')}</p>}
-      {data && peers.length === 0 && <p className="empty">{t('noEntries')}</p>}
+      <ErrorText className="mb-3">{error || actionError}</ErrorText>
+      {!canWrite && book.rule === READ && <Muted className="mb-3">{t('readOnlyBook')}</Muted>}
+      {!data && loading && <Loading />}
+      {data && peers.length === 0 && <Empty>{t('noEntries')}</Empty>}
       {peers.length > 0 && (
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>{t('id')}</th>
-                <th>{t('alias')}</th>
-                <th>{t('deviceName')}</th>
-                <th>{t('system')}</th>
-                <th>{t('tags')}</th>
-                {!book.personal && <th>{t('sharedPassword')}</th>}
-                <th>{t('note')}</th>
-                {canWrite && <th>{t('actions')}</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {peers.map((p) => (
-                <tr key={p.id}>
-                  <td className="mono">{p.id}</td>
-                  <td>{p.alias}</td>
-                  <td>
-                    {p.hostname}
-                    {p.username && <span className="muted"> · {p.username}</span>}
-                  </td>
-                  <td>{p.platform}</td>
-                  <td>
-                    {p.tags.map((name) => (
-                      <TagChip key={name} name={name} color={colorOf(name)} />
-                    ))}
-                  </td>
-                  {!book.personal && (
-                    <td>{p.password && <span className="badge">{t('passwordSet')}</span>}</td>
-                  )}
-                  <td>{p.note}</td>
-                  {canWrite && (
-                    <td className="row-actions">
-                      <button type="button" onClick={() => setEditing(p)}>
+        <DataTable actions={canWrite}>
+          <TableHeader>
+            <TableRow>
+              <TableHead>{t('id')}</TableHead>
+              <TableHead>{t('alias')}</TableHead>
+              <TableHead>{t('deviceName')}</TableHead>
+              <TableHead>{t('system')}</TableHead>
+              <TableHead>{t('tags')}</TableHead>
+              {!book.personal && <TableHead>{t('sharedPassword')}</TableHead>}
+              <TableHead>{t('note')}</TableHead>
+              {canWrite && <TableHead className="text-right">{t('actions')}</TableHead>}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {peers.map((p) => (
+              <TableRow key={p.id}>
+                <TableCell className="font-mono">{p.id}</TableCell>
+                <TableCell>{p.alias}</TableCell>
+                <TableCell>
+                  {p.hostname}
+                  {p.username && <span className="text-muted-foreground"> · {p.username}</span>}
+                </TableCell>
+                <TableCell>{p.platform}</TableCell>
+                <TableCell className="max-w-64 min-w-32 whitespace-normal">
+                  {p.tags.map((name) => (
+                    <TagChip key={name} name={name} color={colorOf(name)} />
+                  ))}
+                </TableCell>
+                {!book.personal && (
+                  <TableCell>
+                    {p.password && <Badge variant="secondary">{t('passwordSet')}</Badge>}
+                  </TableCell>
+                )}
+                <TableCell className="max-w-64 min-w-32 whitespace-normal">{p.note}</TableCell>
+                {canWrite && (
+                  <TableCell>
+                    <RowActions>
+                      <Button variant="outline" size="sm" onClick={() => setEditing(p)}>
                         {t('edit')}
-                      </button>
-                      <button type="button" className="danger" onClick={() => void remove(p)}>
+                      </Button>
+                      <Button variant="destructive" size="sm" onClick={() => void remove(p)}>
                         {t('remove')}
-                      </button>
-                    </td>
-                  )}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                      </Button>
+                    </RowActions>
+                  </TableCell>
+                )}
+              </TableRow>
+            ))}
+          </TableBody>
+        </DataTable>
       )}
       {editing && (
         <EditEntry
@@ -285,14 +305,14 @@ function Entries(props: { book: Book }) {
 
 function TagChip(props: { name: string; color?: number }) {
   return (
-    <span className="chip">
-      {props.color !== undefined && (
-        <span className="dot" style={{ background: cssColor(props.color) }} />
-      )}
-      {props.name}
-    </span>
+    <Chip color={props.color !== undefined ? cssColor(props.color) : undefined}>{props.name}</Chip>
   )
 }
+
+/** A bordered group of checkboxes or rows under a legend. */
+
+/** A native colour picker, sized like the other controls. */
+const colorInput = 'h-8 w-9 shrink-0 cursor-pointer rounded-lg border border-input bg-transparent p-0.5'
 
 function EditEntry(props: { book: Book; tags: AbTag[]; peer?: AbPeer; onClose: () => void }) {
   const { book, peer } = props
@@ -332,7 +352,7 @@ function EditEntry(props: { book: Book; tags: AbTag[]; peer?: AbPeer; onClose: (
     >
       {!peer && (
         <Field label={t('id')}>
-          <input
+          <Input
             value={id}
             onChange={(e) => setId(e.target.value)}
             maxLength={255}
@@ -342,29 +362,26 @@ function EditEntry(props: { book: Book; tags: AbTag[]; peer?: AbPeer; onClose: (
         </Field>
       )}
       <Field label={t('alias')}>
-        <input value={alias} onChange={(e) => setAlias(e.target.value)} maxLength={100} />
+        <Input value={alias} onChange={(e) => setAlias(e.target.value)} maxLength={100} />
       </Field>
       {names.length > 0 && (
-        <fieldset className="choices">
-          <legend>{t('tags')}</legend>
+        <CheckGroup legend={t('tags')} className="flex flex-wrap gap-x-4 gap-y-2">
           {names.map((name) => (
-            <label key={name}>
-              <input
-                type="checkbox"
-                checked={chosen.includes(name)}
-                onChange={() => toggle(name)}
-              />
-              {name}
-            </label>
+            <CheckField
+              key={name}
+              label={name}
+              checked={chosen.includes(name)}
+              onChange={() => toggle(name)}
+            />
           ))}
-        </fieldset>
+        </CheckGroup>
       )}
       <Field label={t('newTags')} hint={t('newTagsHint')}>
-        <input value={newTags} onChange={(e) => setNewTags(e.target.value)} />
+        <Input value={newTags} onChange={(e) => setNewTags(e.target.value)} />
       </Field>
       {!book.personal && (
         <Field label={t('sharedPassword')} hint={t('sharedPasswordHint')}>
-          <input
+          <Input
             type="password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
@@ -374,7 +391,7 @@ function EditEntry(props: { book: Book; tags: AbTag[]; peer?: AbPeer; onClose: (
         </Field>
       )}
       <Field label={t('note')}>
-        <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} />
+        <Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} />
       </Field>
     </FormDialog>
   )
@@ -401,25 +418,22 @@ function ManageTags(props: {
     await props.onChanged()
   }
 
-  function rename(tag: AbTag) {
-    const next = prompt(t('renameTagPrompt', { name: tag.name }), tag.name)?.trim()
+  async function rename(tag: AbTag) {
+    const next = (await promptDialog(t('renameTagPrompt', { name: tag.name }), tag.name))?.trim()
     if (!next || next === tag.name) return
     void act(() => api('PUT', `/api/ab/tag/rename/${book.guid}`, { old: tag.name, new: next }))
   }
 
   return (
     <PanelDialog title={t('manageTags')} onClose={props.onClose}>
-      {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
-      )}
-      {props.tags.length === 0 && <p className="muted">{t('noTags')}</p>}
-      <ul className="rows">
+      <ErrorText>{error}</ErrorText>
+      {props.tags.length === 0 && <Muted>{t('noTags')}</Muted>}
+      <ul className="flex flex-col">
         {props.tags.map((tag) => (
-          <li key={tag.name}>
+          <li key={tag.name} className="flex items-center gap-2 border-b py-1.5">
             <input
               type="color"
+              className={colorInput}
               aria-label={tag.name}
               value={cssColor(tag.color)}
               onChange={(e) => {
@@ -429,26 +443,28 @@ function ManageTags(props: {
                 )
               }}
             />
-            <span className="grow">{tag.name}</span>
-            <button type="button" onClick={() => rename(tag)}>
+            <span className="min-w-0 flex-1 truncate">{tag.name}</span>
+            <Button variant="outline" size="sm" onClick={() => void rename(tag)}>
               {t('rename')}
-            </button>
-            <button
-              type="button"
-              className="danger"
-              onClick={() => {
-                if (confirm(t('deleteTagConfirm', { name: tag.name }))) {
-                  void act(() => api('DELETE', `/api/ab/tag/${book.guid}`, [tag.name]))
-                }
-              }}
+            </Button>
+            <Button
+              variant="destructive"
+              size="sm"
+              onClick={() =>
+                void (async () => {
+                  if (await confirmDialog(t('deleteTagConfirm', { name: tag.name }))) {
+                    void act(() => api('DELETE', `/api/ab/tag/${book.guid}`, [tag.name]))
+                  }
+                })()
+              }
             >
               {t('delete')}
-            </button>
+            </Button>
           </li>
         ))}
       </ul>
       <form
-        className="inline-form"
+        className="flex items-center gap-2"
         onSubmit={(e) => {
           e.preventDefault()
           const sent = name
@@ -464,12 +480,13 @@ function ManageTags(props: {
       >
         <input
           type="color"
+          className={colorInput}
           aria-label={t('newTag')}
           value={color}
           onChange={(e) => setColor(e.target.value)}
         />
-        <input
-          className="grow"
+        <Input
+          className="min-w-0 flex-1"
           placeholder={t('newTag')}
           aria-label={t('newTag')}
           value={name}
@@ -477,7 +494,7 @@ function ManageTags(props: {
           maxLength={64}
           required
         />
-        <button type="submit">{t('add')}</button>
+        <Button type="submit">{t('add')}</Button>
       </form>
     </PanelDialog>
   )
@@ -519,7 +536,7 @@ function EditBook(props: {
       onClose={props.onClose}
     >
       <Field label={t('name')}>
-        <input
+        <Input
           value={name}
           onChange={(e) => setName(e.target.value)}
           maxLength={64}
@@ -528,11 +545,11 @@ function EditBook(props: {
         />
       </Field>
       <Field label={t('note')}>
-        <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} />
+        <Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} />
       </Field>
       {book && props.canTransfer && (
         <Field label={t('bookOwner')}>
-          <input
+          <Input
             value={owner}
             onChange={(e) => setOwner(e.target.value)}
             maxLength={64}
@@ -570,20 +587,17 @@ function Sharing(props: { book: AbProfile; admin: boolean; onClose: () => void }
   const levels = [READ, WRITE, FULL]
   return (
     <PanelDialog title={t('sharingOf', { name: book.name })} onClose={props.onClose}>
-      <p className="muted">{t('sharingHint')}</p>
-      {(error || rules.error) && (
-        <p className="error" role="alert">
-          {error || rules.error}
-        </p>
-      )}
-      {rules.data?.length === 0 && <p className="muted">{t('noRules')}</p>}
-      <ul className="rows">
+      <Muted>{t('sharingHint')}</Muted>
+      <ErrorText>{error || rules.error}</ErrorText>
+      {rules.data?.length === 0 && <Muted>{t('noRules')}</Muted>}
+      <ul className="flex flex-col">
         {(rules.data ?? []).map((rule) => (
-          <li key={rule.guid}>
-            <span className="grow">
+          <li key={rule.guid} className="flex items-center gap-2 border-b py-1.5">
+            <span className="min-w-0 flex-1 truncate">
               {rule.user ?? (rule.group ? t('endUserGroup', { name: rule.group }) : t('everyone'))}
             </span>
-            <select
+            <NativeSelect
+              size="sm"
               aria-label={t('permission')}
               value={rule.rule}
               onChange={(e) => {
@@ -592,23 +606,23 @@ function Sharing(props: { book: AbProfile; admin: boolean; onClose: () => void }
               }}
             >
               {levels.map((x) => (
-                <option key={x} value={x}>
+                <NativeSelectOption key={x} value={x}>
                   {ruleLabel(x)}
-                </option>
+                </NativeSelectOption>
               ))}
-            </select>
-            <button
-              type="button"
-              className="danger"
+            </NativeSelect>
+            <Button
+              variant="destructive"
+              size="sm"
               onClick={() => void act(() => api('DELETE', '/api/ab/rules', [rule.guid]))}
             >
               {t('remove')}
-            </button>
+            </Button>
           </li>
         ))}
       </ul>
       <form
-        className="inline-form"
+        className="flex flex-wrap items-center gap-2"
         onSubmit={(e) => {
           e.preventDefault()
           const sent = user
@@ -625,16 +639,16 @@ function Sharing(props: { book: AbProfile; admin: boolean; onClose: () => void }
           })
         }}
       >
-        <select
+        <NativeSelect
           aria-label={t('shareTargetKind')}
           value={toGroup ? 'group' : 'user'}
           onChange={(e) => setToGroup(e.target.value === 'group')}
         >
-          <option value="user">{t('shareUser')}</option>
-          <option value="group">{t('userGroup')}</option>
-        </select>
-        <input
-          className="grow"
+          <NativeSelectOption value="user">{t('shareUser')}</NativeSelectOption>
+          <NativeSelectOption value="group">{t('userGroup')}</NativeSelectOption>
+        </NativeSelect>
+        <Input
+          className="min-w-40 flex-1"
           list={toGroup ? undefined : 'share-users'}
           placeholder={t('shareWithUser')}
           aria-label={t('shareWithUser')}
@@ -647,21 +661,21 @@ function Sharing(props: { book: AbProfile; admin: boolean; onClose: () => void }
           {(users.data ?? [])
             .filter((u) => u.name !== book.owner)
             .map((u) => (
-              <option key={u.guid} value={u.name} />
+              <NativeSelectOption key={u.guid} value={u.name} />
             ))}
         </datalist>
-        <select
+        <NativeSelect
           aria-label={t('permission')}
           value={level}
           onChange={(e) => setLevel(Number(e.target.value))}
         >
           {levels.map((x) => (
-            <option key={x} value={x}>
+            <NativeSelectOption key={x} value={x}>
               {ruleLabel(x)}
-            </option>
+            </NativeSelectOption>
           ))}
-        </select>
-        <button type="submit">{t('add')}</button>
+        </NativeSelect>
+        <Button type="submit">{t('add')}</Button>
       </form>
     </PanelDialog>
   )

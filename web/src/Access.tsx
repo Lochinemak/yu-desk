@@ -10,7 +10,29 @@ import {
   type UserGroup,
 } from './api'
 import { errorText, t, type Key } from './i18n'
-import { Field, FormDialog } from './ui'
+import { RefreshCwIcon } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import {
+  CheckField,
+  CheckGroup,
+  Chip,
+  confirmDialog,
+  DataTable,
+  Empty,
+  ErrorText,
+  Field,
+  FormDialog,
+  Loading,
+  Muted,
+  PageHeader,
+  Panel,
+  RowActions,
+  Section,
+  StateBadge,
+} from './ui'
 import { useLoader } from './useLoader'
 
 // Kinds of rule ends, as the server numbers them.
@@ -42,15 +64,13 @@ function endLabel(end: RuleEnd): string {
 }
 
 function Ends(props: { ends: RuleEnd[] }) {
-  if (props.ends.length === 0) return <span className="muted">—</span>
+  if (props.ends.length === 0) return <span className="text-muted-foreground">—</span>
   return (
-    <>
+    <div className="flex flex-wrap gap-y-1">
       {props.ends.map((end) => (
-        <span key={`${end.type}:${end.name}`} className="chip">
-          {endLabel(end)}
-        </span>
+        <Chip key={`${end.type}:${end.name}`}>{endLabel(end)}</Chip>
       ))}
-    </>
+    </div>
   )
 }
 
@@ -79,19 +99,15 @@ export function Access() {
     await reload()
   }
 
-  function remove(path: string, name: string) {
-    if (confirm(t('deleteNamedConfirm', { name }))) void act(() => api('DELETE', path))
+  async function remove(path: string, name: string) {
+    if (await confirmDialog(t('deleteNamedConfirm', { name }))) await act(() => api('DELETE', path))
   }
 
   if (!data) {
     return (
       <section>
-        {error && (
-          <p className="error" role="alert">
-            {error}
-          </p>
-        )}
-        {loading && <p className="muted">{t('loading')}</p>}
+        <ErrorText className="mb-3">{error}</ErrorText>
+        {loading && <Loading />}
       </section>
     )
   }
@@ -101,229 +117,234 @@ export function Access() {
   }
   return (
     <section>
-      {(error || actionError) && (
-        <p className="error" role="alert">
-          {error || actionError}
-        </p>
-      )}
-      <div className="toolbar">
-        <h2>{t('accessControl')}</h2>
-        <button type="button" onClick={() => void reload()} disabled={loading}>
+      <PageHeader title={t('accessControl')}>
+        <Button variant="outline" onClick={() => void reload()} disabled={loading}>
+          <RefreshCwIcon />
           {t('refresh')}
-        </button>
-      </div>
-      <div className="panel-box">
-        <p className="muted">{t('accessIntro')}</p>
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={data.settings.require_login}
-            onChange={(e) => {
-              const value = e.target.checked
-              void act(() => api('PUT', '/api/settings/access', { require_login: value }))
-            }}
-          />
-          {t('requireLogin')}
-        </label>
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={data.settings.admin_only_unassigned}
-            onChange={(e) => {
-              const value = e.target.checked
-              void act(() => api('PUT', '/api/settings/access', { admin_only_unassigned: value }))
-            }}
-          />
-          {t('adminOnlyUnassigned')}
-        </label>
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={data.settings.require_deploy}
-            onChange={(e) => {
-              const value = e.target.checked
-              if (value && !confirm(t('requireDeployConfirm'))) return
-              void act(() => api('PUT', '/api/settings/access', { require_deploy: value }))
-            }}
-          />
-          {t('requireDeploy')}
-        </label>
-        <p className="muted small">{t('requireDeployHint')}</p>
-      </div>
+        </Button>
+      </PageHeader>
+      <ErrorText className="mb-3">{error || actionError}</ErrorText>
+      <Panel>
+        <Muted>{t('accessIntro')}</Muted>
+        <CheckField
+          label={t('requireLogin')}
+          checked={data.settings.require_login}
+          onChange={(value) => {
+            void act(() => api('PUT', '/api/settings/access', { require_login: value }))
+          }}
+        />
+        <CheckField
+          label={t('adminOnlyUnassigned')}
+          checked={data.settings.admin_only_unassigned}
+          onChange={(value) => {
+            void act(() => api('PUT', '/api/settings/access', { admin_only_unassigned: value }))
+          }}
+        />
+        <CheckField
+          label={t('requireDeploy')}
+          hint={t('requireDeployHint')}
+          checked={data.settings.require_deploy}
+          onChange={(value) => {
+            void (async () => {
+              if (value && !(await confirmDialog(t('requireDeployConfirm')))) return
+              await act(() => api('PUT', '/api/settings/access', { require_deploy: value }))
+            })()
+          }}
+        />
+      </Panel>
 
-      <div className="toolbar">
-        <h3>{t('userGroups')}</h3>
-        <button type="button" onClick={() => setDialog({ kind: 'userGroup' })}>
-          {t('newGroup')}
-        </button>
-      </div>
-      <div className="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>{t('name')}</th>
-              <th>{t('members')}</th>
-              <th>{t('controlRole')}</th>
-              <th>{t('accessibleFrom')}</th>
-              <th>{t('canAccess')}</th>
-              <th>{t('note')}</th>
-              <th>{t('actions')}</th>
-            </tr>
-          </thead>
-          <tbody>
+      <Section
+        title={t('userGroups')}
+        actions={
+          <Button variant="outline" onClick={() => setDialog({ kind: 'userGroup' })}>
+            {t('newGroup')}
+          </Button>
+        }
+      >
+        <DataTable actions>
+          <TableHeader>
+            <TableRow>
+              <TableHead>{t('name')}</TableHead>
+              <TableHead>{t('members')}</TableHead>
+              <TableHead>{t('controlRole')}</TableHead>
+              <TableHead>{t('accessibleFrom')}</TableHead>
+              <TableHead>{t('canAccess')}</TableHead>
+              <TableHead>{t('note')}</TableHead>
+              <TableHead className="text-right">{t('actions')}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
             {data.userGroups.map((g) => (
-              <tr key={g.guid}>
-                <td>{g.name}</td>
-                <td>{g.user_count}</td>
-                <td>{g.control_role}</td>
-                <td>
+              <TableRow key={g.guid}>
+                <TableCell>{g.name}</TableCell>
+                <TableCell>{g.user_count}</TableCell>
+                <TableCell>{g.control_role}</TableCell>
+                <TableCell className="max-w-80 min-w-32 whitespace-normal">
                   <Ends ends={g.allowed_incomings} />
-                </td>
-                <td>
+                </TableCell>
+                <TableCell className="max-w-80 min-w-32 whitespace-normal">
                   <Ends ends={g.allowed_outgoings} />
-                </td>
-                <td>{g.note}</td>
-                <td className="row-actions">
-                  <button type="button" onClick={() => setDialog({ kind: 'userGroup', group: g })}>
-                    {t('edit')}
-                  </button>
-                  {!g.is_default && (
-                    <button
-                      type="button"
-                      className="danger"
-                      onClick={() => remove(`/api/user-groups/${g.guid}`, g.name)}
-                    >
-                      {t('delete')}
-                    </button>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-
-      <div className="toolbar spaced">
-        <h3>{t('deviceGroups')}</h3>
-        <button type="button" onClick={() => setDialog({ kind: 'deviceGroup' })}>
-          {t('newGroup')}
-        </button>
-      </div>
-      {data.deviceGroups.length === 0 ? (
-        <p className="muted">{t('noDeviceGroups')}</p>
-      ) : (
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>{t('name')}</th>
-                <th>{t('devices')}</th>
-                <th>{t('accessibleFrom')}</th>
-                <th>{t('note')}</th>
-                <th>{t('actions')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.deviceGroups.map((g) => (
-                <tr key={g.guid}>
-                  <td>{g.name}</td>
-                  <td>{g.device_count}</td>
-                  <td>
-                    <Ends ends={g.allowed_incomings} />
-                  </td>
-                  <td>{g.note}</td>
-                  <td className="row-actions">
-                    <button
-                      type="button"
-                      onClick={() => setDialog({ kind: 'deviceGroup', group: g })}
+                </TableCell>
+                <TableCell className="max-w-64 min-w-32 whitespace-normal">{g.note}</TableCell>
+                <TableCell>
+                  <RowActions>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setDialog({ kind: 'userGroup', group: g })}
                     >
                       {t('edit')}
-                    </button>
-                    <button
-                      type="button"
-                      className="danger"
-                      onClick={() => remove(`/api/device-groups/${g.guid}`, g.name)}
-                    >
-                      {t('delete')}
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+                    </Button>
+                    {!g.is_default && (
+                      <Button
+                        variant="destructive"
+                        size="sm"
+                        onClick={() => void remove(`/api/user-groups/${g.guid}`, g.name)}
+                      >
+                        {t('delete')}
+                      </Button>
+                    )}
+                  </RowActions>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </DataTable>
+      </Section>
 
-      <div className="toolbar spaced">
-        <h3>{t('controlRoles')}</h3>
-        <button type="button" onClick={() => setDialog({ kind: 'role' })}>
-          {t('newRole')}
-        </button>
-      </div>
-      {data.roles.length === 0 ? (
-        <p className="muted">{t('noRoles')}</p>
-      ) : (
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>{t('name')}</th>
-                <th>{t('roleAllows')}</th>
-                <th>{t('roleDenies')}</th>
-                <th>{t('status')}</th>
-                <th>{t('note')}</th>
-                <th>{t('actions')}</th>
-              </tr>
-            </thead>
-            <tbody>
+      <Section
+        title={t('deviceGroups')}
+        actions={
+          <Button variant="outline" onClick={() => setDialog({ kind: 'deviceGroup' })}>
+            {t('newGroup')}
+          </Button>
+        }
+      >
+        {data.deviceGroups.length === 0 ? (
+          <Empty>{t('noDeviceGroups')}</Empty>
+        ) : (
+          <DataTable actions>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{t('name')}</TableHead>
+                <TableHead>{t('devices')}</TableHead>
+                <TableHead>{t('accessibleFrom')}</TableHead>
+                <TableHead>{t('note')}</TableHead>
+                <TableHead className="text-right">{t('actions')}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {data.deviceGroups.map((g) => (
+                <TableRow key={g.guid}>
+                  <TableCell>{g.name}</TableCell>
+                  <TableCell>{g.device_count}</TableCell>
+                  <TableCell className="max-w-80 min-w-32 whitespace-normal">
+                    <Ends ends={g.allowed_incomings} />
+                  </TableCell>
+                  <TableCell className="max-w-64 min-w-32 whitespace-normal">{g.note}</TableCell>
+                  <TableCell>
+                    <RowActions>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setDialog({ kind: 'deviceGroup', group: g })}
+                      >
+                        {t('edit')}
+                      </Button>
+                      <Button
+                        variant="destructive"
+                        size="sm"
+                        onClick={() => void remove(`/api/device-groups/${g.guid}`, g.name)}
+                      >
+                        {t('delete')}
+                      </Button>
+                    </RowActions>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </DataTable>
+        )}
+      </Section>
+
+      <Section
+        title={t('controlRoles')}
+        actions={
+          <Button variant="outline" onClick={() => setDialog({ kind: 'role' })}>
+            {t('newRole')}
+          </Button>
+        }
+      >
+        {data.roles.length === 0 ? (
+          <Empty>{t('noRoles')}</Empty>
+        ) : (
+          <DataTable actions>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{t('name')}</TableHead>
+                <TableHead>{t('roleAllows')}</TableHead>
+                <TableHead>{t('roleDenies')}</TableHead>
+                <TableHead>{t('status')}</TableHead>
+                <TableHead>{t('note')}</TableHead>
+                <TableHead className="text-right">{t('actions')}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {data.roles.map((role) => {
                 const list = (value: boolean) =>
                   PERMISSIONS.filter(([name]) => role.permissions[name] === value)
                     .map(([, key]) => t(key))
                     .join('、')
                 return (
-                  <tr key={role.guid}>
-                    <td>{role.name}</td>
-                    <td className="wrap">{list(true)}</td>
-                    <td className="wrap">{list(false)}</td>
-                    <td>
-                      <span className={role.status === 1 ? 'badge on' : 'badge'}>
+                  <TableRow key={role.guid}>
+                    <TableCell>{role.name}</TableCell>
+                    <TableCell className="max-w-64 min-w-40 whitespace-normal">{list(true)}</TableCell>
+                    <TableCell className="max-w-64 min-w-40 whitespace-normal">{list(false)}</TableCell>
+                    <TableCell>
+                      <StateBadge on={role.status === 1}>
                         {role.status === 1 ? t('strategyOn') : t('strategyOff')}
-                      </span>
-                    </td>
-                    <td>{role.note}</td>
-                    <td className="row-actions">
-                      <button type="button" onClick={() => setDialog({ kind: 'role', role })}>
-                        {t('edit')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void act(() =>
-                            api('PUT', '/api/control-roles/enable', {
-                              guids: [role.guid],
-                              disable: role.status === 1,
-                            }),
-                          )
-                        }
-                      >
-                        {role.status === 1 ? t('disable') : t('enable')}
-                      </button>
-                      <button
-                        type="button"
-                        className="danger"
-                        onClick={() => remove(`/api/control-roles/${role.guid}`, role.name)}
-                      >
-                        {t('delete')}
-                      </button>
-                    </td>
-                  </tr>
+                      </StateBadge>
+                    </TableCell>
+                    <TableCell className="max-w-64 min-w-32 whitespace-normal">{role.note}</TableCell>
+                    <TableCell>
+                      <RowActions>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setDialog({ kind: 'role', role })}
+                        >
+                          {t('edit')}
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() =>
+                            void act(() =>
+                              api('PUT', '/api/control-roles/enable', {
+                                guids: [role.guid],
+                                disable: role.status === 1,
+                              }),
+                            )
+                          }
+                        >
+                          {role.status === 1 ? t('disable') : t('enable')}
+                        </Button>
+                        <Button
+                          variant="destructive"
+                          size="sm"
+                          onClick={() => void remove(`/api/control-roles/${role.guid}`, role.name)}
+                        >
+                          {t('delete')}
+                        </Button>
+                      </RowActions>
+                    </TableCell>
+                  </TableRow>
                 )
               })}
-            </tbody>
-          </table>
-        </div>
-      )}
+            </TableBody>
+          </DataTable>
+        )}
+      </Section>
 
       {dialog?.kind === 'userGroup' && (
         <EditUserGroup
@@ -371,19 +392,16 @@ function EndChoices(props: {
 }) {
   if (props.options.length === 0) return null
   return (
-    <fieldset className="choices">
-      <legend>{props.legend}</legend>
+    <CheckGroup legend={props.legend} className="flex flex-wrap gap-x-4 gap-y-2">
       {props.options.map((end) => (
-        <label key={`${end.type}:${end.name}`}>
-          <input
-            type="checkbox"
-            checked={props.state.has(end)}
-            onChange={() => props.state.toggle(end)}
-          />
-          {endLabel(end)}
-        </label>
+        <CheckField
+          key={`${end.type}:${end.name}`}
+          label={endLabel(end)}
+          checked={props.state.has(end)}
+          onChange={() => props.state.toggle(end)}
+        />
       ))}
-    </fieldset>
+    </CheckGroup>
   )
 }
 
@@ -427,7 +445,7 @@ function EditUserGroup(props: {
       onClose={props.onClose}
     >
       <Field label={t('name')}>
-        <input value={name} onChange={(e) => setName(e.target.value)} maxLength={64} required />
+        <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={64} required />
       </Field>
       <Field label={t('controlRole')} hint={t('groupRoleHint')}>
         <RoleSelect roles={props.roles} value={role} onChange={setRole} />
@@ -443,7 +461,7 @@ function EditUserGroup(props: {
         state={outgoings}
       />
       <Field label={t('note')}>
-        <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} />
+        <Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} />
       </Field>
     </FormDialog>
   )
@@ -477,11 +495,11 @@ function EditDeviceGroup(props: {
       onClose={props.onClose}
     >
       <Field label={t('name')} hint={group ? undefined : t('deviceGroupHint')}>
-        <input value={name} onChange={(e) => setName(e.target.value)} maxLength={64} required />
+        <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={64} required />
       </Field>
       <EndChoices legend={t('accessibleFrom')} options={options} state={incomings} />
       <Field label={t('note')}>
-        <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} />
+        <Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} />
       </Field>
     </FormDialog>
   )
@@ -493,14 +511,14 @@ export function RoleSelect(props: {
   onChange: (value: string) => void
 }) {
   return (
-    <select value={props.value} onChange={(e) => props.onChange(e.target.value)}>
-      <option value="">{t('noRole')}</option>
+    <NativeSelect className="w-full" value={props.value} onChange={(e) => props.onChange(e.target.value)}>
+      <NativeSelectOption value="">{t('noRole')}</NativeSelectOption>
       {props.roles.map((role) => (
-        <option key={role.guid} value={role.name}>
+        <NativeSelectOption key={role.guid} value={role.name}>
           {role.name}
-        </option>
+        </NativeSelectOption>
       ))}
-    </select>
+    </NativeSelect>
   )
 }
 
@@ -534,29 +552,29 @@ function EditRole(props: { role?: ControlRole; onClose: () => void }) {
       onClose={props.onClose}
     >
       <Field label={t('name')}>
-        <input value={name} onChange={(e) => setName(e.target.value)} maxLength={64} required />
+        <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={64} required />
       </Field>
-      <p className="muted">{t('roleHint')}</p>
-      <div className="grid-2">
+      <Muted>{t('roleHint')}</Muted>
+      <div className="grid grid-cols-2 gap-x-3 gap-y-4">
         {PERMISSIONS.map(([permission, key]) => {
           const value = permissions[permission]
           return (
-            <label key={permission} className="field">
-              <span>{t(key)}</span>
-              <select
+            <Field key={permission} label={t(key)}>
+              <NativeSelect
+                className="w-full"
                 value={value === undefined ? '' : value ? 'on' : 'off'}
                 onChange={(e) => choose(permission, e.target.value)}
               >
-                <option value="">{t('permDefault')}</option>
-                <option value="on">{t('permAllow')}</option>
-                <option value="off">{t('permDeny')}</option>
-              </select>
-            </label>
+                <NativeSelectOption value="">{t('permDefault')}</NativeSelectOption>
+                <NativeSelectOption value="on">{t('permAllow')}</NativeSelectOption>
+                <NativeSelectOption value="off">{t('permDeny')}</NativeSelectOption>
+              </NativeSelect>
+            </Field>
           )
         })}
       </div>
       <Field label={t('note')}>
-        <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} />
+        <Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} />
       </Field>
     </FormDialog>
   )
